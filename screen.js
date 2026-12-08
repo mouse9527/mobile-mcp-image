@@ -52,7 +52,14 @@ async function wakefulness() {
 	return m ? m[1] : null;
 }
 
-// -> {ok, woke, detail}; never presses POWER (a toggle). KEYCODE_WAKEUP is a no-op on a screen that is already on.
+// screen off: POWER turns these on. On Awake / Dreaming (screen on) POWER, a toggle, would switch the screen off.
+const OFF = new Set(["Asleep", "Dozing"]);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// -> {ok, woke, detail}. KEYCODE_WAKEUP first (a no-op on a screen that is already on). Some phones (MIUI pocket
+// detection: "proximity sensor too close") switch a covered screen off again right after KEYCODE_WAKEUP, but not after
+// the power button: only when the screen is read back as still off (Asleep / Dozing), POWER once, never in a loop.
+// POWER is never pressed on a screen read as on, nor when the state could not be read.
 async function ensureAwake(tool, log) {
 	if (!WAKE || NO_SCREEN.has(tool)) return { ok: true, woke: false };
 	// reads may trust a recent check (a failed read is woken and retried); actions (tap, swipe, type, keys, launch) are
@@ -69,9 +76,18 @@ async function ensureAwake(tool, log) {
 	}
 	await shell("input", "keyevent", "KEYCODE_WAKEUP");
 	await shell("wm", "dismiss-keyguard"); // only dismisses a keyguard that asks for no credential; a no-op otherwise
-	await new Promise((r) => setTimeout(r, SETTLE));
-	const after = await wakefulness();
-	log("screen_woken", { tool, from: w, to: after });
+	await sleep(SETTLE);
+	let after = await wakefulness();
+	const fields = { tool, from: w, via: "wakeup" };
+	if (OFF.has(after)) {
+		fields.via = "power";
+		fields.wakeup_to = after; // what KEYCODE_WAKEUP left
+		await shell("input", "keyevent", "KEYCODE_POWER");
+		await shell("wm", "dismiss-keyguard");
+		await sleep(SETTLE);
+		after = await wakefulness();
+	}
+	log("screen_woken", { ...fields, to: after });
 	if (after !== "Awake") return { ok: false, detail: `屏幕没能点亮（${w} → ${after}）` };
 	awakeUntil = Date.now() + CHECK_EVERY;
 	return { ok: true, woke: true };
@@ -95,7 +111,7 @@ async function recover(errorText, log) {
 		action = "volume_up_down";
 	}
 	if (!action) return false;
-	await new Promise((r) => setTimeout(r, SETTLE));
+	await sleep(SETTLE);
 	log("screen_recover", { from: w, action });
 	return true;
 }

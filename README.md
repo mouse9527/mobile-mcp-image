@@ -138,11 +138,16 @@ client of the phone MCP gets it without installing anything else. Source: `guide
 ## Screen helpers (optional, with the lease gateway)
 
 - `PHONE_WAKE=1`: before a tool that needs the screen, the gateway checks `dumpsys power` (at most every `WAKE_CHECK_S`,
-  default 15 s, also refreshed by every successful call). If the screen is not `Awake`: `KEYCODE_WAKEUP` (never POWER,
-  which toggles), `wm dismiss-keyguard` (only dismisses a keyguard that asks for no credential; a no-op otherwise), wait `WAKE_SETTLE_MS` (800), check
-  again; still off → a clear tool error, mobile-mcp is not called. A read-only call (elements, foreground app,
-  screenshot) that still finds no UI hierarchy gets one recovery round (screen on: VOLUME_UP + VOLUME_DOWN, which ends
-  MIUI's pocket mode; screen off: WAKEUP again) and one retry, then a clear error. Uses the adb server of the container.
+  default 15 s, also refreshed by every successful call). If the screen is not `Awake`: `KEYCODE_WAKEUP`, `wm
+  dismiss-keyguard` (only dismisses a keyguard that asks for no credential; a no-op otherwise), wait `WAKE_SETTLE_MS`
+  (800), check again. Read back as still off (`Asleep` / `Dozing`; e.g. MIUI pocket detection switches a covered screen
+  off right after `KEYCODE_WAKEUP`, but not after the power button): `KEYCODE_POWER` once, dismiss-keyguard, wait, check
+  again. POWER toggles, so it is never pressed on a screen read as on (`Awake` / `Dreaming`) or when the state cannot be
+  read, and never more than once. Still off → a clear tool error, mobile-mcp is not called. `screen_woken` logs
+  `from`, `to` and `via` (`wakeup` | `power`; with `power` also `wakeup_to`, the state `KEYCODE_WAKEUP` left).
+  A read-only call (elements, foreground app, screenshot) that still finds no UI hierarchy gets one recovery round
+  (screen on: VOLUME_UP + VOLUME_DOWN, which ends MIUI's pocket mode; screen off: WAKEUP again; no POWER fallback here)
+  and one retry, then a clear error. Uses the adb server of the container.
 - `ELEMENTS_TRIM=1`: shorter `mobile_list_elements_on_screen` text (also inside `mobile_batch_commands`): identical
   overlapping elements listed once, zero-size ones dropped, resource ids without the package prefix, a label equal to the
   text written once, centre point `c=x,y` instead of the top-left corner. No visible string is dropped and refs keep their
