@@ -101,12 +101,13 @@ echo "ok: lease gateway (PHONE_LEASE=1)"
 
 # screen helpers (PHONE_WAKE / ELEMENTS_TRIM): trimming unit test, then waking with a stand-in adb (no phone)
 node "$(dirname "$0")/smoke/screen_test.js" || fail "element trimming"
+node "$(dirname "$0")/smoke/wake_test.js" || fail "waking (WAKEUP, POWER fallback)"
 WPORT=$((PORT + 3)); WDIR=$(mktemp -d); chmod 777 "$WDIR"
 wake_run() { # wake_run <state json>: one list_elements call through the gateway with PHONE_WAKE=1; prints the tool text
   echo "$1" > "$WDIR/phone.json"; chmod 666 "$WDIR/phone.json"
   docker rm -f "$NAME-wake" >/dev/null 2>&1 || true
   docker run -d --name "$NAME-wake" -p "127.0.0.1:${WPORT}:8931" -e MOBILEMCP_AUTH_DISABLED=1 -e PHONE_LEASE=1 -e PHONE_WAKE=1 \
-    -e ELEMENTS_TRIM=1 -e WAKE_ADB=/smoke/fake_adb.js -e FAKE_PHONE_STATE=/state/phone.json -e WAKE_SETTLE_MS=50 \
+    -e ELEMENTS_TRIM=1 -e WAKE_ADB=/smoke/fake_adb.js -e FAKE_PHONE_STATE=/state/phone.json -e WAKE_SETTLE_MS=50 -e WAKE_CONFIRM_MS=50 \
     -v "$(cd "$(dirname "$0")" && pwd)/smoke:/smoke:ro" -v "$WDIR:/state" "$IMG" >/dev/null
   for _ in $(seq 1 60); do docker logs "$NAME-wake" 2>&1 | grep "streamable http server listening" >/dev/null && break; sleep 1; done
   python3 - "http://127.0.0.1:${WPORT}/mcp" <<'PY'
@@ -128,11 +129,17 @@ grep -q KEYCODE_WAKEUP "$WDIR/phone.json" || fail "wake: no KEYCODE_WAKEUP"
 grep -q '"wake":"Awake"' "$WDIR/phone.json" || fail "wake: still asleep"
 if grep -q POWER "$WDIR/phone.json"; then fail "wake pressed POWER"; fi
 docker logs "$NAME-wake" 2>&1 | grep '"event":"screen_woken"' >/dev/null || fail "wake: no screen_woken log"
-echo "ok: PHONE_WAKE wakes a dozing screen with KEYCODE_WAKEUP (never POWER) before the call, also right after listing devices"
-out=$(wake_run '{"wake":"Dozing","stuck":true,"calls":[]}')
+echo "ok: PHONE_WAKE wakes a dozing screen with KEYCODE_WAKEUP (no POWER when that works) before the call, also right after listing devices"
+wake_run '{"wake":"Dozing","stuck":true,"calls":[]}' >/dev/null
+grep -q '"wake":"Awake"' "$WDIR/phone.json" || fail "wake: POWER fallback did not wake the screen"
+[ "$(grep -o KEYCODE_POWER "$WDIR/phone.json" | wc -l)" -eq 1 ] || fail "wake: not exactly one POWER after a failed WAKEUP"
+docker logs "$NAME-wake" 2>&1 | grep '"event":"screen_woken"' | grep -q '"via":"power"' || fail "wake: no screen_woken via=power"
+echo "ok: WAKEUP leaves the screen off -> POWER once wakes it (screen_woken via=power)"
+out=$(wake_run '{"wake":"Dozing","stuck":true,"powerStuck":true,"calls":[]}')
 echo "$out" | grep -q "没能自动点亮" || fail "wake: no clear error when the screen stays off"
 [ "$(grep -o KEYCODE_WAKEUP "$WDIR/phone.json" | wc -l)" -eq 1 ] || fail "wake: more than one WAKEUP when it does not wake"
-echo "ok: a screen that will not wake gives a clear error after one attempt"
+[ "$(grep -o KEYCODE_POWER "$WDIR/phone.json" | wc -l)" -eq 1 ] || fail "wake: more than one POWER when it does not wake"
+echo "ok: a screen that will not wake gives a clear error after one WAKEUP and one POWER"
 wake_run '{"wake":"Awake","calls":[]}' >/dev/null
 # (no phone here, so the read itself fails and is followed by one more check; what matters: no key on an awake screen)
 [ "$(grep -o "dumpsys power" "$WDIR/phone.json" | wc -l)" -le 2 ] || fail "wake: awake screen checked too often"
