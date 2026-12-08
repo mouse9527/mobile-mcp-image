@@ -145,7 +145,8 @@ client of the phone MCP gets it without installing anything else. Source: `guide
   not after the power button): `KEYCODE_POWER` once, dismiss-keyguard, wait, check again. POWER toggles, so it is never
   pressed on a screen read as on (`Awake` / `Dreaming`) or when the state cannot be read, and never more than once.
   Waking runs one call at a time: a call that waited reads the state again first and presses nothing when the screen
-  is already on. Still off → a clear tool error, mobile-mcp is not called. `screen_woken` logs
+  is already on. While a wake is under way, other calls that need the screen (also reads within `WAKE_CHECK_S`) wait
+  for it and check again: a short-lived `Awake` before the POWER fallback does not let them through. Still off → a clear tool error, mobile-mcp is not called. `screen_woken` logs
   `from`, `to` and `via` (`wakeup` | `power`; with `power` also `wakeup_to`, the state `KEYCODE_WAKEUP` left).
   A read-only call (elements, foreground app, screenshot) that still finds no UI hierarchy gets one recovery round
   (screen on: VOLUME_UP + VOLUME_DOWN, which ends MIUI's pocket mode; screen off: WAKEUP again; no POWER fallback here)

@@ -12,7 +12,7 @@ process.env.PHONE_WAKE = "1";
 process.env.WAKE_ADB = path.join(__dirname, "fake_adb.js");
 process.env.FAKE_PHONE_STATE = STATE;
 process.env.WAKE_SETTLE_MS = "1";
-process.env.WAKE_CONFIRM_MS = "1";
+process.env.WAKE_CONFIRM_MS = "400"; // long enough for a parallel call to arrive during the second read-back
 const { ensureAwake } = require("../screen.js");
 
 const TOOL = "mobile_click_on_screen_at_coordinates"; // an action: always checked (no trusted recent "Awake")
@@ -54,8 +54,8 @@ async function run(phone) {
 	assert.ok(t.r.ok && count(t.st.calls, "KEYCODE_POWER") === 1 && t.woken[0].via === "power", "2b: Dozing -> POWER once");
 	console.log("ok: Dozing that WAKEUP does not wake -> POWER once");
 
-	// WAKEUP turns it on, pocket detection switches it off after the first read-back: the second read sees it -> POWER once
-	t = await run({ wake: "Asleep", relapse: 1 });
+	// WAKEUP turns it on, pocket detection switches it off a moment later: a read-back sees it -> POWER once
+	t = await run({ wake: "Asleep", relapseMs: 150 }); // off again 150 ms after WAKEUP, before the second read
 	assert.deepStrictEqual(t.r, { ok: true, woke: true }, "2c: woken");
 	assert.strictEqual(count(t.st.calls, "KEYCODE_WAKEUP"), 1, "2c: one WAKEUP");
 	assert.strictEqual(count(t.st.calls, "KEYCODE_POWER"), 1, "2c: one POWER");
@@ -102,6 +102,29 @@ async function run(phone) {
 	assert.strictEqual(st.wake, "Awake", "6: screen stays on");
 	assert.strictEqual(logs.filter((l) => l.event === "screen_woken").length, 1, "6: one screen_woken");
 	console.log("ok: parallel calls on a covered phone -> one WAKEUP, one POWER, screen stays on");
+
+	// a parallel call arrives while a wake waits for its second read-back and reads the short-lived "Awake"; the screen
+	// then goes off again. That call must wait for the wake (POWER fallback) and only then go ahead, screen on.
+	fs.writeFileSync(STATE, JSON.stringify({ wake: "Asleep", relapseMs: 150, calls: [] }));
+	const order = [];
+	const a = ensureAwake(TOOL, () => {}).then((r) => { order.push("a"); return r; });
+	const wakeupSent = () => { // the stand-in may be writing the file right now: a partial read counts as "not yet"
+		try { return JSON.parse(fs.readFileSync(STATE, "utf8")).calls.some((c) => c.endsWith("KEYCODE_WAKEUP")); } catch { return false; }
+	};
+	for (let i = 0; i < 400 && !wakeupSent(); i++) await new Promise((r) => setTimeout(r, 5));
+	assert.ok(wakeupSent(), "7: first call pressed WAKEUP");
+	const b = ensureAwake(TOOL, () => {}).then((r) => {
+		order.push("b");
+		return { r, wake: JSON.parse(fs.readFileSync(STATE, "utf8")).wake };
+	});
+	const [ra, rb] = await Promise.all([a, b]);
+	const st7 = JSON.parse(fs.readFileSync(STATE, "utf8"));
+	assert.ok(ra.ok && ra.woke, "7: first call woke the screen");
+	assert.strictEqual(count(st7.calls, "KEYCODE_POWER"), 1, "7: one POWER (fallback after the screen went off again)");
+	assert.deepStrictEqual(order, ["a", "b"], "7: the parallel call waited for the wake");
+	assert.ok(rb.r.ok, "7: parallel call goes ahead");
+	assert.strictEqual(rb.wake, "Awake", "7: screen on when the parallel call goes ahead");
+	console.log("ok: parallel call reads a short-lived Awake during a wake -> waits for the wake, goes ahead with the screen on");
 
 	fs.rmSync(dir, { recursive: true, force: true });
 })().catch((e) => {
