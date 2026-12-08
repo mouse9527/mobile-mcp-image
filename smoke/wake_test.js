@@ -12,6 +12,7 @@ process.env.PHONE_WAKE = "1";
 process.env.WAKE_ADB = path.join(__dirname, "fake_adb.js");
 process.env.FAKE_PHONE_STATE = STATE;
 process.env.WAKE_SETTLE_MS = "1";
+process.env.WAKE_CONFIRM_MS = "1";
 const { ensureAwake } = require("../screen.js");
 
 const TOOL = "mobile_click_on_screen_at_coordinates"; // an action: always checked (no trusted recent "Awake")
@@ -53,6 +54,16 @@ async function run(phone) {
 	assert.ok(t.r.ok && count(t.st.calls, "KEYCODE_POWER") === 1 && t.woken[0].via === "power", "2b: Dozing -> POWER once");
 	console.log("ok: Dozing that WAKEUP does not wake -> POWER once");
 
+	// WAKEUP turns it on, pocket detection switches it off after the first read-back: the second read sees it -> POWER once
+	t = await run({ wake: "Asleep", relapse: 1 });
+	assert.deepStrictEqual(t.r, { ok: true, woke: true }, "2c: woken");
+	assert.strictEqual(count(t.st.calls, "KEYCODE_WAKEUP"), 1, "2c: one WAKEUP");
+	assert.strictEqual(count(t.st.calls, "KEYCODE_POWER"), 1, "2c: one POWER");
+	assert.strictEqual(t.st.wake, "Awake", "2c: awake");
+	assert.deepStrictEqual(t.woken, [{ event: "screen_woken", tool: TOOL, from: "Asleep", via: "power", wakeup_to: "Asleep", to: "Awake" }],
+		"2c: log");
+	console.log("ok: WAKEUP wakes, screen switched off again before the second read -> POWER once");
+
 	// 3. both leave it off -> the existing error, one WAKEUP and one POWER only (no loop)
 	t = await run({ wake: "Asleep", stuck: true, powerStuck: true });
 	assert.strictEqual(t.r.ok, false, "3: not ok");
@@ -77,6 +88,20 @@ async function run(phone) {
 	assert.strictEqual(t.r.ok, false, "5: error as before");
 	assert.strictEqual(t.woken[0].via, "wakeup", "5: log via=wakeup");
 	console.log("ok: Dreaming after WAKEUP -> no POWER (it would switch the screen off)");
+
+	// parallel calls (same lease holder) on a covered phone: one wakes, the other waits, reads again, finds it on.
+	// Never two POWER presses (the second would switch off the screen the first turned on).
+	fs.writeFileSync(STATE, JSON.stringify({ wake: "Asleep", stuck: true, calls: [] }));
+	const logs = [];
+	const rs = await Promise.all([1, 2, 3].map(() => ensureAwake(TOOL, (event, fields) => logs.push({ event, ...fields }))));
+	const st = JSON.parse(fs.readFileSync(STATE, "utf8"));
+	assert.ok(rs.every((r) => r.ok), "6: all ok");
+	assert.strictEqual(rs.filter((r) => r.woke).length, 1, "6: woken by one call");
+	assert.strictEqual(count(st.calls, "KEYCODE_POWER"), 1, "6: exactly one POWER");
+	assert.strictEqual(count(st.calls, "KEYCODE_WAKEUP"), 1, "6: one WAKEUP");
+	assert.strictEqual(st.wake, "Awake", "6: screen stays on");
+	assert.strictEqual(logs.filter((l) => l.event === "screen_woken").length, 1, "6: one screen_woken");
+	console.log("ok: parallel calls on a covered phone -> one WAKEUP, one POWER, screen stays on");
 
 	fs.rmSync(dir, { recursive: true, force: true });
 })().catch((e) => {

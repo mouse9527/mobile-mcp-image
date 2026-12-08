@@ -10,6 +10,7 @@ const WAKE = process.env.PHONE_WAKE === "1";
 const TRIM = process.env.ELEMENTS_TRIM === "1";
 const CHECK_EVERY = env("WAKE_CHECK_S", 15) * 1000; // reads trust an "Awake" from dumpsys this long
 const SETTLE = env("WAKE_SETTLE_MS", 800); // let the foreground app draw after waking
+const CONFIRM = env("WAKE_CONFIRM_MS", 1000); // after KEYCODE_WAKEUP read "Awake": look again this much later
 const ADB = process.env.WAKE_ADB || "adb";
 
 // tools that never need the screen (no check before them)
@@ -56,10 +57,19 @@ async function wakefulness() {
 const OFF = new Set(["Asleep", "Dozing"]);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// one phone per Pod: waking runs one at a time. Calls of the same lease holder may run in parallel; without this, two
+// of them could both read "Asleep" and both press POWER, the second switching off the screen the first turned on.
+let waking = Promise.resolve();
+const oneAtATime = (fn) => {
+	const p = waking.then(fn, fn);
+	waking = p.catch(() => {});
+	return p;
+};
+
 // -> {ok, woke, detail}. KEYCODE_WAKEUP first (a no-op on a screen that is already on). Some phones (MIUI pocket
-// detection: "proximity sensor too close") switch a covered screen off again right after KEYCODE_WAKEUP, but not after
-// the power button: only when the screen is read back as still off (Asleep / Dozing), POWER once, never in a loop.
-// POWER is never pressed on a screen read as on, nor when the state could not be read.
+// detection: "proximity sensor too close") switch a covered screen off again after KEYCODE_WAKEUP (seen 0.1-1.4 s
+// later), but not after the power button: only when the screen is read back as off (Asleep / Dozing), POWER once,
+// never in a loop. POWER is never pressed on a screen read as on, nor when the state could not be read.
 async function ensureAwake(tool, log) {
 	if (!WAKE || NO_SCREEN.has(tool)) return { ok: true, woke: false };
 	// reads may trust a recent check (a failed read is woken and retried); actions (tap, swipe, type, keys, launch) are
@@ -74,10 +84,30 @@ async function ensureAwake(tool, log) {
 		log("screen_check_failed", { tool });
 		return { ok: true, woke: false }; // let the call run; mobile-mcp reports its own error
 	}
+	return oneAtATime(() => wake(tool, log));
+}
+
+// holds the waking turn: reads the state again first, a call that waited may find the screen already on
+async function wake(tool, log) {
+	const w = await wakefulness();
+	if (w === "Awake") {
+		awakeUntil = Date.now() + CHECK_EVERY;
+		return { ok: true, woke: false };
+	}
+	if (w === null) {
+		log("screen_check_failed", { tool });
+		return { ok: true, woke: false };
+	}
 	await shell("input", "keyevent", "KEYCODE_WAKEUP");
 	await shell("wm", "dismiss-keyguard"); // only dismisses a keyguard that asks for no credential; a no-op otherwise
 	await sleep(SETTLE);
 	let after = await wakefulness();
+	if (after === "Awake" && CONFIRM > 0) {
+		// pocket detection may switch the screen off only after the first read: look once more
+		await sleep(CONFIRM);
+		const again = await wakefulness();
+		if (again !== null) after = again;
+	}
 	const fields = { tool, from: w, via: "wakeup" };
 	if (OFF.has(after)) {
 		fields.via = "power";

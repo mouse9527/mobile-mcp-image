@@ -107,7 +107,7 @@ wake_run() { # wake_run <state json>: one list_elements call through the gateway
   echo "$1" > "$WDIR/phone.json"; chmod 666 "$WDIR/phone.json"
   docker rm -f "$NAME-wake" >/dev/null 2>&1 || true
   docker run -d --name "$NAME-wake" -p "127.0.0.1:${WPORT}:8931" -e MOBILEMCP_AUTH_DISABLED=1 -e PHONE_LEASE=1 -e PHONE_WAKE=1 \
-    -e ELEMENTS_TRIM=1 -e WAKE_ADB=/smoke/fake_adb.js -e FAKE_PHONE_STATE=/state/phone.json -e WAKE_SETTLE_MS=50 \
+    -e ELEMENTS_TRIM=1 -e WAKE_ADB=/smoke/fake_adb.js -e FAKE_PHONE_STATE=/state/phone.json -e WAKE_SETTLE_MS=50 -e WAKE_CONFIRM_MS=50 \
     -v "$(cd "$(dirname "$0")" && pwd)/smoke:/smoke:ro" -v "$WDIR:/state" "$IMG" >/dev/null
   for _ in $(seq 1 60); do docker logs "$NAME-wake" 2>&1 | grep "streamable http server listening" >/dev/null && break; sleep 1; done
   python3 - "http://127.0.0.1:${WPORT}/mcp" <<'PY'

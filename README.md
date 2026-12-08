@@ -140,10 +140,12 @@ client of the phone MCP gets it without installing anything else. Source: `guide
 - `PHONE_WAKE=1`: before a tool that needs the screen, the gateway checks `dumpsys power` (at most every `WAKE_CHECK_S`,
   default 15 s, also refreshed by every successful call). If the screen is not `Awake`: `KEYCODE_WAKEUP`, `wm
   dismiss-keyguard` (only dismisses a keyguard that asks for no credential; a no-op otherwise), wait `WAKE_SETTLE_MS`
-  (800), check again. Read back as still off (`Asleep` / `Dozing`; e.g. MIUI pocket detection switches a covered screen
-  off right after `KEYCODE_WAKEUP`, but not after the power button): `KEYCODE_POWER` once, dismiss-keyguard, wait, check
-  again. POWER toggles, so it is never pressed on a screen read as on (`Awake` / `Dreaming`) or when the state cannot be
-  read, and never more than once. Still off → a clear tool error, mobile-mcp is not called. `screen_woken` logs
+  (800), check again; read as `Awake`, check once more after `WAKE_CONFIRM_MS` (1000; 0 = off). Read back as off
+  (`Asleep` / `Dozing`; e.g. MIUI pocket detection switches a covered screen off 0.1–1.4 s after `KEYCODE_WAKEUP`, but
+  not after the power button): `KEYCODE_POWER` once, dismiss-keyguard, wait, check again. POWER toggles, so it is never
+  pressed on a screen read as on (`Awake` / `Dreaming`) or when the state cannot be read, and never more than once.
+  Waking runs one call at a time: a call that waited reads the state again first and presses nothing when the screen
+  is already on. Still off → a clear tool error, mobile-mcp is not called. `screen_woken` logs
   `from`, `to` and `via` (`wakeup` | `power`; with `power` also `wakeup_to`, the state `KEYCODE_WAKEUP` left).
   A read-only call (elements, foreground app, screenshot) that still finds no UI hierarchy gets one recovery round
   (screen on: VOLUME_UP + VOLUME_DOWN, which ends MIUI's pocket mode; screen off: WAKEUP again; no POWER fallback here)
