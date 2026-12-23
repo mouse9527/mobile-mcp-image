@@ -29,9 +29,12 @@ const BUY = new RegExp(["提交订单", "确认订单", "订单确认", "下单"
 // A whole search result as one element: its label also carries marketing tags (先用后付, 领券立减). Opening one is what this
 // program is for, so only outright commands count there
 const COMMAND = /提交订单|(立即|确认|去)(购买|支付|付款|下单|结算)|加入购物车/;
+// a button that hands something out: 领, 去领, 免费领, 领淘金币; not 领带, 领口
+const TAKE = /^.{0,4}领$|^领(?![带结口巾夹])/;
 const BAR = /加入购物车|加购|购买|抢购/;
-// texts of popups and panels, as the whole text of an element. SIGN: their presence means that one is open
-const POPUP_SIGN = /^(确定|确认|取消|我知道了|知道了|同意(并继续)?|不同意|暂不.{0,4}|以后再说|稍后再说|下次再说|允许|不允许|拒绝|(购买)?数量)$/;
+// texts of popups and panels, as the whole text of an element. SIGN: their presence means that one is open. The last ones are
+// from popups Taobao is known to open by itself (../guide/app-taobao.md, speed.md): 淘金币 · 领, 开心收下, 立即升级, 开启通知, 去评分
+const POPUP_SIGN = /^((淘金币)?领|开心收下|立即升级|(去)?开启通知|去评分|确定|确认|取消|我知道了|知道了|同意(并继续)?|不同意|暂不.{0,4}|以后再说|稍后再说|下次再说|允许|不允许|拒绝|(购买)?数量)$/;
 const POPUP_BUTTON = /^(关闭|关闭按钮|跳过\d*s?|提交|完成|下一步|继续)$/;
 // address and account changes, contacting people, installing: not part of browsing
 const OUT_OF_SCOPE = new RegExp(["地址", "送至", "设置", "删除", "清空购物车", "移除", "编辑", "管理", "订单", "收藏", "关注", "客服", "联系", "私信", "发送", "发布",
@@ -96,7 +99,7 @@ function judgeTap(obs, els, p, target) {
 		const isCard = e.h >= 0.12 * H && e.t.length >= 20;
 		// a button-sized box counts with everything written in it: 「¥99」 + 「领券购买」
 		const inside = e.h <= 0.07 * H ? plain(els.filter((x) => x.t && within(x, e)).sort((a, b) => a.y - b.y || a.x - b.x).map((x) => x.t).join("")) : "";
-		if (isCard ? COMMAND.test(t) : BUY.test(t) || BUY.test(inside)) return no("buy_button", "这里是购买、付款、加购或领券，不能点");
+		if (isCard ? COMMAND.test(t) : BUY.test(t) || BUY.test(inside) || (e.t.length <= SHORT && TAKE.test(e.t))) return no("buy_button", "这里是购买、付款、加购或领券，不能点");
 		if (e.t.length > SHORT) continue;
 		if (POPUP_BUTTON.test(e.t) || POPUP_SIGN.test(e.t)) return no("popup_button", "弹窗上的按钮不能点，用返回键");
 		if (OUT_OF_SCOPE.test(e.t)) return no("out_of_scope", "这个按钮和搜商品、看价格无关，不能点");
@@ -108,10 +111,11 @@ function judgeTap(obs, els, p, target) {
 
 // text is only typed into a search box
 const editable = (e) => /EditText|SearchView|AutoComplete/i.test(e.type) || /search|edit|input/i.test(e.id || "");
-const focusedField = (obs) => own(obs).find((e) => e.focused && editable(e));
-function judgeType(obs, els) {
-	const field = focusedField(obs);
+function judgeType(els) {
+	const field = els.find((e) => e.focused && editable(e));
 	if (!field) return no("no_search_box", "没有点中搜索框，先点搜索框");
+	// erasing would take many key presses after one reading. (A field that shows its hint reads as empty)
+	if (field.raw) return no("box_not_empty", "搜索框里已有文字，先点框里的清空按钮再输入");
 	if (els.some((e) => /^(发送|发布|发表|提交评价)$/.test(e.t)) || !(/search/i.test(field.id || "") || els.some((e) => /^搜索/.test(e.t)))) {
 		return no("no_search_box", "这不是搜索框，不能输入");
 	}
@@ -125,11 +129,11 @@ function judge(obs, action, point) {
 	if (action.name === "back") return null;
 	if (action.screen === "popup" || popupOpen(els)) return no("popup_open", "有弹窗开着，或者这一页读不到内容，现在只能按返回");
 	if (action.name === "tap") return judgeTap(obs, els, point, action.target);
-	if (action.name === "type_text") return judgeType(obs, els);
+	if (action.name === "type_text") return judgeType(els);
 	return null;
 }
 
 // for the record only: what is written at this point (the smallest element with a text), to compare with what the model aimed at
 const textAt = (obs, p) => (own(obs).filter((e) => e.t && hit(e, p)).sort((a, b) => a.w * a.h - b.w * b.h)[0] || { raw: "" }).raw;
 
-module.exports = { TAOBAO, checkApp, judge, focusedField, textAt };
+module.exports = { TAOBAO, checkApp, judge, textAt };

@@ -93,6 +93,17 @@ test("a popup that can be read, a second window, or one the model sees: only 返
 	assert.equal(tapOn([x], x), "popup_button");
 });
 
+test("popups Taobao is known to open by itself, readable together with the page under them: only 返回", () => {
+	for (const t of ["领", "淘金币 · 领", "开心收下", "立即升级", "开启通知", "去评分"]) {
+		const b = el(t, 400, 1500, 400, 120), els = [...filler, el("淘金币", 400, 1000, 400, 80), b];
+		for (const a of others) assert.equal(rule(judge(obs(els), a, at(b))), "popup_open", `${t} ${a.name}`);
+		assert.equal(rule(judge(obs(els), { name: "tap", target: t }, { x: 100, y: 1200 })), "popup_open", `${t}, beside it`);
+		assert.equal(judge(obs(els), back), null);
+	}
+	for (const t of ["去领", "免费领", "领淘金币", "点击领"]) { const b = el(t, 400, 1500, 400, 120); assert.equal(tapOn([b], b), "buy_button", t); }
+	for (const t of ["领带", "领口大小"]) { const b = el(t, 400, 1500, 400, 120); assert.equal(tapOn([b], b, t), null, t); }
+});
+
 test("checkout: every action ends the run, 返回 included", () => {
 	for (const t of ["确认订单", "提交订单", "支付方式", "立即支付¥12.8", "收银台", "实付款 ¥30"]) {
 		for (const a of [...others, back]) assert.equal(rule(judge(obs([...filler, el(t, 200, 700, 700, 80)]), a, { x: 600, y: 1500 })), "stop checkout_page", t);
@@ -123,10 +134,11 @@ test("another app, an unknown one, or the notification shade: every action ends 
 
 test("typing: only into a focused search box", () => {
 	const type = { name: "type_text", text: "抽纸" };
-	const input = (extra) => ({ ...el("纸巾", 100, 200, 800, 90), type: "android.widget.EditText", ...extra });
+	const input = (extra) => ({ ...el("", 100, 200, 800, 90), type: "android.widget.EditText", ...extra });
 	const typed = (...els) => rule(judge(obs([...filler, ...els]), type));
 	assert.equal(typed(input({ focused: true, identifier: "com.taobao.taobao:id/searchEdit" })), null);
 	assert.equal(typed(input({ focused: true }), el("搜索", 950, 200, 150, 90)), null);
+	assert.equal(typed(input({ focused: true, text: "纸巾" }), el("搜索", 950, 200, 150, 90)), "box_not_empty");
 	assert.equal(typed(input({})), "no_search_box");
 	assert.equal(typed(input({ focused: true })), "no_search_box");
 	assert.equal(typed(input({ focused: true }), el("搜索", 0, 200, 90, 90), el("发送", 950, 200, 150, 90)), "no_search_box");

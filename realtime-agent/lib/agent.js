@@ -110,13 +110,12 @@ class Agent {
 		if (p) rec.px = [p.x, p.y];
 		let t = performance.now();
 		const obs = await phone.observe();
-		let bad = rules.judge(obs, action, p);
+		const bad = rules.judge(obs, action, p);
 		rec.check_ms = ms(t);
 		if (p) rec.landing = brief(rules.textAt(obs, p));
 		if (bad && bad.stop) throw new Halt("blocked", bad.rule, bad.detail);
-		const old = action.name === "type_text" && !bad ? rules.focusedField(obs).raw : "";
-		if (old.length > 40) bad = { rule: "no_search_box", detail: "输入框里已有很长的文字" };
 		if (bad) return this.refuse(bad, p, rec);
+		// one reading, one change: nothing below sends a second one
 		t = performance.now();
 		let did;
 		if (action.name === "tap") {
@@ -128,10 +127,6 @@ class Agent {
 			await phone.swipe({ direction: action.direction, x: Math.round(from[0] * w), y: Math.round(from[1] * h), distance: Math.round(vertical ? 0.4 * h : 0.6 * w) });
 			did = `滑动 ${action.direction}`;
 		} else if (action.name === "type_text") {
-			// old text goes key by key, so that a stop can end it at any key (a field showing its hint reads as empty)
-			for (let i = 0; i < old.length; i++) await phone.press("BACKSPACE");
-			const gone = old && rules.checkApp(await phone.foreground()); // that took a while: still Taobao?
-			if (gone) throw new Halt("blocked", gone.rule, gone.detail);
 			await phone.type(action.text);
 			did = `输入「${action.text}」`;
 		} else {

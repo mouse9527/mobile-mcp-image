@@ -81,11 +81,11 @@ it gets the goal, the last 30 actions and the model's notes.
 | Action | Rule |
 |---|---|
 | A tap in the lowest 12 % of the screen, on every page: that is where the purchase bar is (it begins at 91.5 % on a real product page). If a purchase button is found higher up, from there down | `bottom_band` |
-| A tap on a text, or a button around it, about buying, ordering, paying, the cart or coupons; or the model says that is what it taps | `buy_button` |
-| Anything but 返回 while a popup is open: fewer than 3 texts can be read (so it is with Taobao's options sheet), 确定 / 取消 / 数量 … on the page, a second window, or the model says so | `popup_open` |
+| A tap on a text, or a button around it, about buying, ordering, paying, the cart, coupons or 领; or the model says that is what it taps | `buy_button` |
+| Anything but 返回 while a popup is open: fewer than 3 texts can be read (so it is with Taobao's options sheet), 确定 / 取消 / 数量 … or a button of a popup Taobao is known to open by itself (淘金币 · 领, 开心收下 …) on the page, a second window, or the model says so | `popup_open` |
 | 关闭, 跳过, 提交 … | `popup_button` |
 | Addresses, settings, customer service, favourites, installs … | `out_of_scope` |
-| Typing anywhere but a focused search box | `no_search_box` |
+| Typing anywhere but a focused search box; into one that is not empty (nothing is erased: that would be many key presses after one reading) | `no_search_box`, `box_not_empty` |
 
 ## Known limits
 

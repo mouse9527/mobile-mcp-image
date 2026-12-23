@@ -66,7 +66,6 @@ class FakePhone {
 				this.edit((t) => t + args.text);
 				return `Typed text: ${args.text}`;
 			case "mobile_press_button":
-				if (args.button === "BACKSPACE") this.edit((t) => t.slice(0, -1));
 				if (args.button === "BACK" && s.back) this.at = s.back;
 				return `Pressed the button: ${args.button}`;
 			case "mobile_swipe_on_screen": return `Swiped ${args.direction}`;

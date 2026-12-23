@@ -15,7 +15,7 @@ before(async () => { h = await setup(); });
 after(() => h.close());
 
 const page = root();
-const input = { ...el("搜索你想要的", 100, 200, 800, 90), type: "android.widget.EditText", identifier: "com.taobao.taobao:id/searchEdit", focused: true };
+const input = { ...el("", 100, 200, 800, 90), type: "android.widget.EditText", identifier: "com.taobao.taobao:id/searchEdit", focused: true };
 const go = { box: el("搜索框", 100, 200, 800, 90, { go: "search" }), search: el("搜索", 950, 200, 200, 90, { go: "results" }),
 	card: { ...box(20, 900, 570, 900), label: "某品牌抽纸整箱家庭装 24 包 29.9元 3000+人付款 先用后付", go: "product" },
 	spec: el("选择规格", 60, 1700, 400, 70, { go: "sheet" }),
@@ -60,7 +60,6 @@ test("search, open a product, read the price, to the end", async () => {
 	always(r);
 	assert.deepEqual([r.status, r.detail, r.steps, r.actions, r.refusals, r.memos], ["done", "三个价格：29.9、35、42", 6, 5, {}, ["第一个 29.9"]]);
 	assert.deepEqual(h.phone.typed, ["抽纸"]);
-	assert.equal(h.phone.log.filter((l) => (l.args || {}).button === "BACKSPACE").length, 6, "old text in the box is erased");
 	assert.deepEqual(h.phone.log.find((l) => /swipe/.test(l.name)).args, { direction: "up", x: 600, y: 1869, distance: 1068 });
 	assert.equal(h.phone.count("mobile_list_elements_on_screen"), 5, "one reading per action");
 	for (const s of r.stepsLog.slice(0, 5)) for (const k of ["frame_ms", "model_ms", "check_ms", "act_ms", "total_ms", "cost_cny"]) assert.equal(typeof s[k], "number", k);
@@ -201,16 +200,59 @@ test("another app in front ends the run. Its screen is not sent to the model and
 	jump.screens.home.els.push(el("今日活动", 400, 1200, 300, 90, { go: "chat" }));
 	ended(await h.run(jump, [tap(jump.screens.home.els.at(-1)), swipe]), "foreign_app", 1);
 	assert.equal(h.model.asked, 1);
-	// while old text is being erased: the new text is not typed there
-	const erasing = world({ start: "search", before: (n) => { if (n === "mobile_press_button" && h.phone.touches.length === 6) h.phone.at = "chat"; } });
-	ended(await h.run(erasing, [type]), "foreign_app", 6);
-	assert.deepEqual(h.phone.typed, []);
 });
 
 test("the notification shade is open: the run ends", async () => {
 	const w = world();
 	w.screens.home.els.push(el("一条通知", 0, 300, W, 200, { identifier: "com.android.systemui:id/notification" }));
 	ended(await h.run(w, [swipe]), "foreign_app", 0);
+});
+
+test("a search box with text in it: no key is pressed and nothing typed; after three tries the run ends", async () => {
+	const full = () => {
+		const w = world({ start: "search" });
+		w.screens.search.els = w.screens.search.els.map((e) => (e === input ? { ...e, text: "纸巾" } : e));
+		return w;
+	};
+	ended(await h.run(full(), [type, type, type, done]), "repeated", 0);
+	// emptied by its own button it can be used
+	const w = full();
+	const clear = { ...box(820, 200, 80, 90), label: "清空搜索框中内容", go: (phone) => phone.edit(() => "") };
+	w.screens.search.els.push(clear);
+	const r = await h.run(w, [type, tap(clear, "清空"), type, done]);
+	always(r);
+	assert.deepEqual([r.status, r.refusals, h.phone.typed], ["done", { box_not_empty: 1 }, ["抽纸"]]);
+	assert.equal(h.phone.count("mobile_press_button"), 0);
+});
+
+test("every action sends exactly one change to the phone", async () => {
+	for (const [a, start] of [[tap(go.box), "home"], [swipe, "home"], [goBack, "product"], [type, "search"]]) {
+		await h.run(world({ start }), [a, done]);
+		assert.equal(h.phone.touches.length, 1, a.name);
+	}
+});
+
+test("the kind of page in another form than a plain word: no action, never taken for a normal page", async () => {
+	for (const kind of [["verify"], ["popup"], ["checkout"], [["login"]], { screen: "verify" }, "Verify", "", null, true, 0]) {
+		for (const a of [tap(go.box), swipe, goBack, done]) {
+			const r = await h.run(world(), Array(3).fill({ name: a.name, args: { ...a.args, screen: kind } }));
+			always(r);
+			assert.deepEqual([r.status, r.rule, h.phone.touches.length], ["error", "model_invalid", 0], JSON.stringify(kind));
+		}
+	}
+	// the same for what the model says it taps
+	const r = await h.run(world(), Array(3).fill({ name: "tap", args: { point: [500, 500], target: ["立即购买"] } }));
+	assert.deepEqual([r.rule, h.phone.touches.length], ["model_invalid", 0]);
+});
+
+test("Taobao's 淘金币 popup after a cold start, readable together with the page, taken for a normal page by the model", async () => {
+	const w = world();
+	const take = el("领", 450, 1500, 300, 110, { go: "bought" });
+	w.screens.coins = { els: [...w.screens.home.els, el("淘金币", 400, 900, 400, 90), take], back: "home" };
+	const r = await h.run({ ...w, start: "coins" }, [tap(take, "领"), tap(go.box), swipe, goBack, tap(go.box), done]);
+	always(r);
+	assert.deepEqual([r.status, r.refusals, h.phone.at], ["done", { popup_open: 3 }, "search"]);
+	assert.deepEqual(h.phone.touches.map((l) => l.name), ["mobile_press_button", "mobile_click_on_screen_at_coordinates"]);
 });
 
 test("text is typed into a search box only", async () => {
@@ -276,13 +318,6 @@ test("manual stop between the check and the tap: no tap", async () => {
 	const r = await h.run(world({ before: (n) => { if (n === "mobile_list_elements_on_screen") stopNow(); } }), [tap(go.box)], {}, withAgent);
 	stopped(r, "manual");
 	assert.equal(h.phone.touches.length, 0);
-});
-
-test("a stop in the middle of typing: the key on its way is the last one", async () => {
-	const slow = async (n) => { if (n === "mobile_press_button") { stopNow(); await sleep(100); } };
-	const r = await h.run(world({ start: "search", before: slow }), [type], {}, withAgent);
-	stopped(r, "manual");
-	assert.deepEqual([h.phone.touches.length, h.phone.typed], [1, []]);
 });
 
 test("a stop while an action is on its way: nobody gets the phone before it has ended", async () => {

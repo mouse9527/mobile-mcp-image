@@ -13,7 +13,7 @@ const tool = (name, description, properties, required) => ({ type: "function", n
 const TOOLS = [
 	tool("tap", "点击一个点", { point, target: { type: "string", description: "不超过 10 个字，写你点的是什么" }, memo }, ["point", "target"]),
 	tool("swipe", "滑动屏幕", { direction: { type: "string", enum: ["up", "down", "left", "right"], description: "手指移动的方向；看下面的内容用 up" }, memo }, ["direction"]),
-	tool("type_text", "在已经点中的搜索框里输入文字（会替换原有文字）", { text: { type: "string" }, memo }, ["text"]),
+	tool("type_text", "在已经点中的空搜索框里输入文字", { text: { type: "string" }, memo }, ["text"]),
 	tool("back", "按返回键", { memo }, []),
 	tool("done", "任务完成", { summary: { type: "string", description: "结果，包括任务要求读出的内容" } }, ["summary"]),
 	tool("give_up", "无法继续", { reason: { type: "string" } }, ["reason"]),
@@ -25,7 +25,7 @@ const instructions = (goal, progress) => `你在操作一台手机上的淘宝 A
 任务：${goal}
 
 做法：
-- 搜索：先点搜索框，用 type_text 输入，再点「搜索」。关键词带中文。
+- 搜索：先点搜索框，用 type_text 输入，再点「搜索」。关键词带中文。框里已有文字就先点框里的清空按钮。
 - 打开商品点标题或图片。屏幕最下面 12% 不能点，要点那里的内容先往上滑。
 - 有弹窗、浮层或规格面板时只能用 back 关掉，不点里面的任何东西。
 - 页面还在加载就轻轻滑一下再看，不要连点。读到的商品名和价格写进 memo。
@@ -41,13 +41,14 @@ function parseCall(calls) {
 	try { a = JSON.parse(raw || "{}"); } catch { return { ok: false, why: "参数不是合法的 JSON" }; }
 	if (!a || typeof a !== "object" || Array.isArray(a)) return { ok: false, why: "参数格式不对" };
 	const str = (v, max) => (typeof v === "string" ? v.trim().slice(0, max) : "");
-	if (!Object.hasOwn(SCREENS, String(a.screen))) return { ok: false, why: `screen 要填 ${Object.keys(SCREENS).join(" / ")} 之一` };
+	if (typeof a.screen !== "string" || !Object.hasOwn(SCREENS, a.screen)) return { ok: false, why: `screen 要填 ${Object.keys(SCREENS).join(" / ")} 之一` };
 	const base = { name, screen: a.screen, memo: str(a.memo, 300) };
 	switch (name) {
 		case "tap":
 			if (!Array.isArray(a.point) || a.point.length !== 2 || !a.point.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000)) {
 				return { ok: false, why: "point 要写成 [x, y]，都在 0–1000 之间" };
 			}
+			if (!str(a.target, 60)) return { ok: false, why: "target 要写你点的是什么" };
 			return { ok: true, action: { ...base, point: a.point, target: str(a.target, 60) } };
 		case "swipe":
 			if (!["up", "down", "left", "right"].includes(a.direction)) return { ok: false, why: "direction 只能是 up / down / left / right" };
