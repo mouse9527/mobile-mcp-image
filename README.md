@@ -214,6 +214,9 @@ MCP error (`isError`).
   A change in that time is noticed only if the focused window changes before the last look at it; a layer appearing in the same
   window, moving content or a notification sliding in is not.
 
+To check this on a real phone without deploying anything or touching the screen: `smoke/guard_probe.js` (one reading, prints
+counts and positions, no texts).
+
 Logs: one `guard` event per call with outcome, reason and timings, never texts, ids or positions.
 
 ## Security notes

@@ -349,6 +349,20 @@ async function main() {
 	assert.ok(lines.length > 20 && JSON.parse(lines.at(-1)).outcome === "done" && "check_ms" in JSON.parse(lines.at(-1)));
 	for (const x of [SECRET, TITLE.text, BUY.text, APP, "旧词", "新词"]) assert.ok(!on.log.includes(x), "no screen content in the log");
 	ok("log has outcome, reason and timings, no screen content");
+
+	// ---- the read-only check for a real phone (guard_probe.js), piped into node as documented there
+	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200]))]);
+	const probe = await new Promise((resolve) => {
+		const p = execFile(process.execPath, ["-"], { env: ENV, cwd: path.join(__dirname, "..") }, (e, stdout, stderr) => resolve({ e, stdout, stderr }));
+		p.stdin.end(["guard.js", "smoke/guard_probe.js"].map((f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8")).join(""));
+	});
+	assert.ok(!probe.e, probe.stderr);
+	const found = JSON.parse(probe.stdout);
+	assert.deepStrictEqual([found.app_page, found.stable, found.windows.length, found.taps, found.texts], [true, true, 1, { ok: 2, overlap: 1 }, { ok: 2, overlap: 1 }]);
+	assert.deepStrictEqual(found.in_the_way.map((x) => [x.rect, x.times]), [[[0, 2380, 1200, 200], 2]]);
+	assert.ok(![TITLE.text, BUY.text, "旧词"].some((x) => probe.stdout.includes(x)), "no texts");
+	assert.deepStrictEqual(state().calls, ["devices", `-s ${DEV} shell dumpsys window displays`, `cli dump ui --format raw --full --device ${DEV}`, `-s ${DEV} shell dumpsys window displays`], "one reading, nothing else");
+	ok("guard_probe.js: one reading, no action, no texts printed");
 }
 
 main().then(() => 0, (e) => { console.error(e); return 1; }).then((code) => {
