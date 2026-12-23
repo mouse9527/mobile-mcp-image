@@ -242,8 +242,8 @@ async function main() {
 		"no description field": { "content-desc": undefined }, "no hint field": { hint: undefined }, "no pane title field": { "pane-title": undefined }, "no class": { class: undefined }, "no position": { rect: undefined } };
 	for (const [name, props] of Object.entries(THINGS)) {
 		const at = node("View", [780, 2440, 50, 50], props), away = node("View", [10, 1000, 50, 50], props);
-		for (const [where, layers] of [["itself", [layer(props)]], ["inside, at the point", [layer({}, [at])]], ["inside, away from it", [layer({}, [away])]], ["four deep", [layer({}, [box([box([box([away])])])])]],
-			["next to an empty one in the same branch", [layer({}, [box(), box([away])])]], ["with empty layers around", [box(), layer({}, [away]), box()]]]) {
+		for (const [where, layers] of [["itself", [layer(props)]], ["inside, at the point", [layer({}, [at])]], ["inside, away from it", [layer({}, [away])]], ["four deep", [layer({}, [layer({}, [layer({}, [layer({}, [away])])])])]],
+			["next to an empty one in the same branch", [layer({}, [layer({}), layer({}, [away])])]], ["with empty layers around", [box(), layer({}, [away]), box()]]]) {
 			if (where === "itself" && name === "no position") continue; // then it covers nothing
 			for (const first of [false, true]) {
 				setPhone(withLayers(first, ...layers));
