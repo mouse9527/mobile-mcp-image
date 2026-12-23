@@ -48,8 +48,9 @@ directory, the step / time / cost limit.
   (120 s) after that call has ended there. The same after `SIGKILL`.
 - Cost: a request is sent only if the most it can cost still fits under the limit: the whole history again at the audio
   price, plus the longest answer the model can give (65,536 tokens, from the API documentation) at the text price. That is
-  about CNY 0.4, so runs end somewhat below the limit. The run does not start unless the server confirms `max_tokens` and
-  text-only output. Usage above a booked bound ends the run.
+  about CNY 0.4, so runs end somewhat below the limit. No request is sent unless the server confirms `max_tokens` and
+  text-only output (in `output_modalities` if it is there, else in `modalities`). Usage above a booked bound, or any output
+  that is not text, ends the run.
 
 Exit code: 0 done, 2 the model gave up, 3 ended by a rule, 4 stopped, 5 error, 6 phone busy, 7 the release was not
 confirmed, 64 wrong usage. "Done" is what the model says; whether the prices are right is for a person to check.

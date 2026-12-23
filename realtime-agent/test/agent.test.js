@@ -370,6 +370,7 @@ test("time limit", async () => {
 	assert.ok(r.total_ms < 2500);
 });
 
+const answered = (input, output) => ({ ...USAGE, input_tokens: input, output_tokens: output, output_tokens_details: { text_tokens: output } });
 const seeded = (name, cny) => {
 	const ledger = path.join(h.root, name);
 	fs.writeFileSync(ledger, JSON.stringify({ id: "earlier", cny }) + "\n");
@@ -378,7 +379,7 @@ const seeded = (name, cny) => {
 
 test("cost limit: a request whose upper bound does not fit is not sent, across runs too", async () => {
 	// 0.28 CNY, within its bound; the next one would have to carry it all again
-	const r = await h.run(world(), Array(5).fill({ ...swipe, usage: { ...USAGE, input_tokens: 8000, output_tokens: 60000 } }), { maxCny: 0.6 });
+	const r = await h.run(world(), Array(5).fill({ ...swipe, usage: answered(8000, 60000) }), { maxCny: 0.6 });
 	stopped(r, "cost");
 	assert.deepEqual([h.model.asked, h.phone.touches.length], [1, 1]);
 	assert.ok(r.ledger_cny < 0.6);
@@ -389,18 +390,43 @@ test("cost limit: a request whose upper bound does not fit is not sent, across r
 });
 
 test("the bound of a request holds for the longest answer there is; usage above it ends everything", async () => {
-	const longest = { ...USAGE, input_tokens: 3000, output_tokens: 65536 }; // reported at the end only, without any delta before
-	assert.equal((await h.run(world(), [{ ...done, usage: longest }])).status, "done");
-	const r = await h.run(world(), [{ ...swipe, usage: { ...USAGE, output_tokens: 200000 } }, done]);
+	assert.equal((await h.run(world(), [{ ...done, usage: answered(3000, 65536) }])).status, "done"); // reported at the end only, without any delta
+	const r = await h.run(world(), [{ ...swipe, usage: answered(1000, 200000) }, done]);
 	always(r);
 	assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "cost_bound", 1, 0]);
 });
 
+test("audio in the output, or output not reported as text: the bound counts on text only, so the run ends", async () => {
+	const kinds = [{ text_tokens: 30, audio_tokens: 1 }, { audio_tokens: 31 }, { text_tokens: 10 }, undefined];
+	for (const output_tokens_details of kinds) {
+		const r = await h.run(world(), [{ ...swipe, usage: { ...USAGE, output_tokens: 31, output_tokens_details } }, done]);
+		always(r);
+		assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "cost_bound", 1, 0], JSON.stringify(output_tokens_details));
+	}
+	// booked at the audio price
+	assert.equal(costOf({ input_tokens: 0, output_tokens: 1e6, output_tokens_details: { audio_tokens: 1e6 } }), 12);
+	assert.equal(costOf({ input_tokens: 0, output_tokens: 1e6, output_tokens_details: { text_tokens: 1e6 } }), 4.5);
+});
+
+test("the server confirms text-only output in either field: the run goes on", async () => {
+	const real = (s) => ({ ...s, modalities: ["text", "audio"], output_modalities: ["text"], max_tokens: 2048 }); // as received through LiteLLM
+	for (const echo of [real, (s) => s]) {
+		const r = await h.run(world(), [swipe, done], { modelOptions: { echo } });
+		always(r);
+		assert.deepEqual([r.status, h.model.asked], ["done", 2]);
+	}
+});
+
 test("the server does not confirm the output limit or text-only output: nothing is asked", async () => {
-	for (const echo of [() => undefined, (s) => ({ ...s, max_tokens: 16384 }), (s) => ({ ...s, modalities: ["text", "audio"] })]) {
+	const both = ["text", "audio"];
+	const wrong = [() => undefined, (s) => ({ ...s, max_tokens: 16384 }), (s) => ({ ...s, modalities: both }), (s) => ({ ...s, modalities: undefined }),
+		(s) => ({ ...s, output_modalities: both }), (s) => ({ ...s, modalities: both, output_modalities: both }), (s) => ({ ...s, output_modalities: null }), (s) => ({ ...s, output_modalities: [] }),
+		(s) => ({ ...s, output_modalities: "text" }), (s) => ({ ...s, output_modalities: ["text"], max_tokens: 16384 }), (s) => ({ ...s, output_modalities: ["text"], max_tokens: undefined })];
+	for (const echo of wrong) {
 		const r = await h.run(world(), [done], { modelOptions: { echo } });
 		always(r);
 		assert.deepEqual([r.status, r.rule, h.model.asked], ["error", "model_config", 0]);
+		assert.deepEqual(h.model.sessions.flat().map((e) => e.type), ["session.update"], "not a single message after the handshake");
 	}
 });
 

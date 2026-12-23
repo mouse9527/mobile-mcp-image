@@ -141,8 +141,9 @@ const USAGE = { input_tokens: 1000, output_tokens: 30, total_tokens: 1030, input
 class FakeModel {
 	constructor() { this.reset([]); }
 
-	// refuse: that many connections; echo: what session.updated says about the session
-	reset(script, { refuse = 0, echo = (s) => s } = {}) { Object.assign(this, { script: [...script], refuse, echo, sessions: [], auth: [], urls: [] }); }
+	// refuse: that many connections; echo: what session.updated says about the session, by default what a real handshake through
+	// LiteLLM returned for modalities: ["text"], max_tokens: 2048
+	reset(script, { refuse = 0, echo = (s) => ({ ...s, modalities: ["text", "audio"], output_modalities: ["text"] }) } = {}) { Object.assign(this, { script: [...script], refuse, echo, sessions: [], auth: [], urls: [] }); }
 	get asked() { return this.sessions.reduce((s, x) => s + x.filter((e) => e.type === "response.create").length, 0); }
 
 	async serve() {

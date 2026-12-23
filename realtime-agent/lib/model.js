@@ -48,9 +48,11 @@ class RealtimeSession {
 			if (ev.type === "session.created") {
 				this.send({ type: "session.update", session: { modalities: ["text"], turn_detection: null, max_tokens: MAX_TOKENS, instructions: this.instructions, tools: this.tools } });
 			} else if (ev.type === "session.updated") {
-				// the cost bound rests on these two, so the server has to say that it took them
+				// The cost bound rests on these two, so the server has to say that it took them. A gateway in between may pass
+				// modalities on as output_modalities; then that field is the answer, and modalities only shows the default
 				const s = ev.session || {};
-				if (s.max_tokens === MAX_TOKENS && JSON.stringify(s.modalities) === "[\"text\"]") this.cur.ok();
+				const out = Object.hasOwn(s, "output_modalities") ? s.output_modalities : s.modalities;
+				if (s.max_tokens === MAX_TOKENS && JSON.stringify(out) === "[\"text\"]") this.cur.ok();
 				else this.cur.fail(new LimitError("服务端没有确认输出上限和纯文本输出"));
 			}
 		});

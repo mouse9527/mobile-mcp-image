@@ -8,11 +8,17 @@ const crypto = require("node:crypto");
 // CNY per million tokens: text / image in, audio in, text out, audio out
 const PRICE = { ti: 1.5, ai: 6, to: 4.5, ao: 12 };
 
+// output that is not reported as text counts as audio, the dearer kind
+function audioOut(usage) {
+	const text = (usage.output_tokens_details || {}).text_tokens;
+	return usage.output_tokens - (Number.isFinite(text) && text >= 0 ? Math.min(text, usage.output_tokens) : 0);
+}
+
 function costOf(usage) {
 	const n = (v) => (Number.isFinite(v) && v >= 0 ? v : 0);
 	if (!usage || !Number.isFinite(usage.input_tokens) || !Number.isFinite(usage.output_tokens)) return null;
 	const ai = Math.min(n((usage.input_tokens_details || {}).audio_tokens), usage.input_tokens);
-	const ao = Math.min(n((usage.output_tokens_details || {}).audio_tokens), usage.output_tokens);
+	const ao = audioOut(usage);
 	return ((usage.input_tokens - ai) * PRICE.ti + ai * PRICE.ai + (usage.output_tokens - ao) * PRICE.to + ao * PRICE.ao) / 1e6;
 }
 
@@ -53,12 +59,13 @@ class Budget {
 		return { id, cny };
 	}
 
-	// -> did the request stay within what was booked for it? If not, the bound is wrong and nothing more may be sent
+	// -> does the bound still hold? Not if the request cost more than was booked for it, and not if there was audio in the
+	// output: the bound counts on text only. Then nothing more may be sent
 	settle(booked, usage) {
 		const cny = costOf(usage);
 		if (cny === null) return true; // stays booked at its bound
 		this.write(booked.id, cny, { in: usage.input_tokens, out: usage.output_tokens });
-		return cny <= booked.cny;
+		return cny <= booked.cny && audioOut(usage) === 0;
 	}
 }
 
