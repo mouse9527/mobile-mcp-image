@@ -126,7 +126,7 @@ function judgeTap(obs, p, target = "") {
 	if (!isCart) {
 		if (CART_WORDS.test(said)) return no("unclear_button", "模型说是加购，落点却不是明确的「加入购物车」");
 		if (text.length <= 20 && CART_WORDS.test(plain(text))) return no("unclear_button", "分不清是加购还是购买");
-		for (const box of hits.filter((e) => e !== el && e.h <= 0.07 * H)) {
+		for (const box of hits.filter((e) => e !== el && e.h <= (e.t ? 0.12 : 0.07) * H)) {
 			const inside = textsIn(els, box);
 			if (ORDER.test(plain(inside.join("")))) return no("order_button", "落点在下单类按钮里");
 			if (inside.some((t) => t.length <= 8 && UNCLEAR.test(t))) return no("unclear_button", "落点在确认类按钮里");

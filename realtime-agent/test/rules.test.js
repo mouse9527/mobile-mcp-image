@@ -113,6 +113,8 @@ test("a button without text lying over a product card is not tapped, whatever it
 test("a harmless text next to a confirm text in one button is refused", () => {
 	const btn = box(400, 1200, 400, 130), a = el("白色大号", 420, 1210, 200, 50), b = el("确定", 420, 1270, 200, 50);
 	assert.equal(judge([btn, a, b], a).rule, "unclear_button");
+	const tall = { ...box(400, 1200, 400, 300), label: "确定" };
+	assert.equal(judge([tall, a], a).rule, "unclear_button", "the box itself says 确定");
 });
 
 test("what the model says it is tapping also counts", () => {
