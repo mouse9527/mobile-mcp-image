@@ -8,17 +8,18 @@
 // focused window (default the last one); regions / frames = {root number: touchable rects / rect in the input list};
 // over / behind = more windows without a tree, {title, rect, touch, touchText, frameText, config, uid, hash, a11y}, a11y = the
 // accessibility service lists it too (its content just cannot be read). To disagree with that: a11yFocus = id, inputFocus = name
-// ("" = none, null = not printed), focusedApp = component. inputFormat = 13 | 14 | 16 (default) | "unknown"; listFormat =
+// ("" = none, null = not printed), owner = the activity the focused window belongs to ("" = none; default as its title says). inputFormat = 13 | 14 | 16 (default) | "unknown"; listFormat =
 // "unknown"; anr = the windows at the time of the last ANR are printed as well
 "use strict";
 const { withState } = require("./fake_state.js");
 const box = ([x, y, w, h]) => `[${x},${y}][${x + w},${y + h}]`;
 function windowsOf(st) {
 	const roots = st.roots || [], at = st.at === undefined ? roots.length - 1 : st.at;
+	const owner = st.owner === undefined ? (/\//.test(st.focus) ? st.focus : "com.shop.app/.MainActivity") : st.owner;
 	const own = roots.map(({ rect: q }, i) => ({ title: i === at ? st.focus : `Window ${i}`, hash: i === at && st.focus ? "1a2b3c" : `f00${i}`, uid: i === at ? 10200 : 1000,
 		rect: (st.frames || {})[i] || [q.x, q.y, q.width, q.height], touch: (st.regions || {})[i], a11y: true, id: 20 + i }));
 	const more = (list, h, id) => (list || []).map((w, i) => ({ hash: `${h}${i}`, uid: 1000, id: id + i, ...w }));
-	return [...more(st.over, "a0", 40), ...own, ...more(st.behind, "b0", 60)];
+	return [...more(st.over, "a0", 40), ...own, ...more(st.behind, "b0", 60)].map((w) => ({ ...w, owner: w.hash === "1a2b3c" ? owner : "" }));
 }
 function accessibility(st) {
 	const isFocused = (w) => (st.a11yFocus === undefined ? w.hash === "1a2b3c" : w.id === st.a11yFocus);
@@ -29,7 +30,7 @@ function accessibility(st) {
 function inputWindows(st) {
 	return windowsOf(st).map((w, i) => {
 		const name = `${w.hash} ${w.title}`, touch = w.touchText === undefined ? (w.touch || [w.rect]).map(box).join("|") || "<empty>" : w.touchText;
-		const rest = `alpha=1.00, frame=${w.frameText || box(w.rect)}, globalScale=1${st.inputFormat ? ".000000" : ""}, applicationInfo.name=ActivityRecord{4d u0 x/.Y t42}, applicationInfo.token=0xb4, touchableRegion=${touch}, ownerPid=77, ownerUid=${w.uid}, dispatchingTimeout=5000ms, `;
+		const rest = `alpha=1.00, frame=${w.frameText || box(w.rect)}, globalScale=1${st.inputFormat ? ".000000" : ""}, applicationInfo.name=${w.owner && `ActivityRecord{4d u0 ${w.owner} t42}`}, applicationInfo.token=${w.owner ? "0xb4" : "<null>"}, touchableRegion=${touch}, ownerPid=77, ownerUid=${w.uid}, dispatchingTimeout=5000ms, `;
 		if (st.inputFormat === "unknown") return `    ${i}: name='${name}', flags=0x81810120, touchableRegion=${touch}\n`;
 		if (st.inputFormat <= 14) return `      ${i}: name='${name}', id=${i + 9}, displayId=0, inputConfig=${w.config || "0x0"}, ${rest}hasToken=true, touchOcclusionMode=BLOCK_UNTRUSTED\n        transform (ROT_0) (IDENTITY)\n`;
 		return `    ${i}: name=${name}, id=${i + 9}, displayId=0, inputConfig=${w.config || "0x0"}, ${rest}token=0xb400, touchOcclusionMode=BLOCK_UNTRUSTED\n    transform (ROT_0) (IDENTITY)\n`;
@@ -52,8 +53,8 @@ const out = withState((st) => {
 	else if (a[0] === "-s" && a[2] === "shell") {
 		const cmd = a.slice(3).join(" ");
 		if (cmd === "dumpsys power") out = `  mWakefulness=${st.wake}\n  mWakefulnessChanging=false\n`;
-		else if (cmd.startsWith("dumpsys window displays")) out = `  mCurrentFocus=${st.focus ? `Window{1a2b3c u0 ${st.focus}}` : "null"}\n  mFocusedApp=ActivityRecord{4d u0 ${st.focusedApp || (/\//.test(st.focus) ? st.focus : "com.shop.app/.MainActivity")} t42}\n`
-			+ accessibility(st) + (cmd.endsWith("; dumpsys input") ? input(st) : "");
+		else if (cmd.startsWith("dumpsys window displays")) out = `  mCurrentFocus=${st.focus ? `Window{1a2b3c u0 ${st.focus}}` : "null"}\n  mFocusedApp=ActivityRecord{4d u0 com.shop.app/.MainActivity t42}\n`
+			+ accessibility(st) + input(st);
 		else if (cmd === "input keyevent KEYCODE_WAKEUP") { if (!st.stuck) { st.wake = "Awake"; if (st.relapseMs) st.relapseAt = Date.now() + st.relapseMs; } }
 		else if (cmd === "input keyevent KEYCODE_POWER") { if (!st.powerStuck) { st.wake = st.wake === "Awake" ? "Asleep" : "Awake"; st.relapseAt = 0; } }
 		else if (cmd === "input keyevent KEYCODE_VOLUME_UP") st.volUp = true;

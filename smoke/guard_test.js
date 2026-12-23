@@ -326,11 +326,18 @@ async function main() {
 		assert.strictEqual((await act(args)).outcome, "done", args.action);
 	}
 	for (const args of [tapBuy, swipe, back, typeNew]) {
-		for (const focusedApp of ["com.other.app/.MainActivity", `${APP}/.DetailActivity`, `${APP}/${PAGE}2`]) {
-			setPhone([focusedPage], { focusedApp });
-			await refused(`${args.action}: window called like the expected page, but it is ${focusedApp}`, "focus_not_app", args);
+		// mFocusedApp says the expected page all the time
+		for (const owner of ["com.other.app/.MainActivity", `${APP}/.DetailActivity`, `${APP}/${PAGE}2`, ""]) {
+			setPhone([focusedPage], { owner });
+			await refused(`${args.action}: window called like the expected page, but it belongs to "${owner}"`, "focus_not_app", args);
 		}
-		setPhone([focusedPage], { focusedApp: `${APP}/.MainActivity` }); // as Android prints it: short here, full in the title
+		setPhone([focusedPage, page()], { at: 0, owner: "" });
+		await refused(`${args.action}: floating layer without activity in front, called like the page, with all its elements`, "focus_not_app", args);
+		setPhone([focusedPage], { owner: `${APP}/.MainActivity`, afterDump: { owner: "" } });
+		await refused(`${args.action}: owner gone after reading`, "screen_changing", args);
+		setPhone([focusedPage], { owner: "", afterDump: { owner: `${APP}/.MainActivity` } });
+		await refused(`${args.action}: owner not there before reading`, "screen_changing", args);
+		setPhone([focusedPage], { owner: `${APP}/.MainActivity` }); // as Android prints it: short here, full in the title
 		assert.strictEqual((await act(args)).outcome, "done", args.action);
 	}
 	ok("focus moved between the lists, windows changed while reading, window with a borrowed title: nothing sent (tap, swipe, back, type)");
@@ -606,7 +613,7 @@ async function probeTests() {
 	assert.deepStrictEqual([found.taps, found.texts], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
 	assert.deepStrictEqual(found.in_the_way, [{ times: 2, rect: [0, 2380, 1200, 200], clickable: false, visible: true }]);
 	assert.deepStrictEqual(asked, ["device.version", "device.dump.ui"]);
-	assert.deepStrictEqual(state().calls, [`-s ${DEV} shell dumpsys window displays; dumpsys accessibility`, `-s ${DEV} shell dumpsys window displays; dumpsys accessibility; dumpsys input`], "one reading, nothing else");
+	assert.deepStrictEqual(state().calls, Array(2).fill(`-s ${DEV} shell dumpsys window displays; dumpsys accessibility; dumpsys input`), "one reading, nothing else");
 	ok("guard_probe.js: one reading through the servers that are there; adb and mobilecli are not run; no texts printed");
 
 	const nothing = path.join(dir, "nothing");

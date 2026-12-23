@@ -195,7 +195,8 @@ although they are missing in `elements`. Not numbered like `elements`.
 
 - `action`: `tap` | `swipe` (`direction`, `distance`) | `type` (`text`) | `key` (`BACK`, `ENTER`, `BACKSPACE`).
 - `expect.app` and `expect.activity` must be the focused window, before and after the elements are read. Both come from
-  Android's record of the activity, and the window must carry the same name: a window title alone proves nothing. `expect.elements` (at
+  the activity the focused window itself belongs to, and the window must carry the same name. A window title alone proves
+  nothing, nor does the activity in front on the display: a floating layer without an activity can have the focus. `expect.elements` (at
   least one) must be in the focused window with nothing over their centre: one activity can show many pages, so name what
   tells this one.
 - `target` (fields `text`, `label`, `id`, `type`, `rect`; all given ones must be equal) must match one element of the focused
