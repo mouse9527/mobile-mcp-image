@@ -129,4 +129,7 @@ function judge(obs, action, point) {
 	return null;
 }
 
-module.exports = { TAOBAO, BAND, checkApp, judge, focusedField };
+// for the record only: what is written at this point (the smallest element with a text), to compare with what the model aimed at
+const textAt = (obs, p) => (own(obs).filter((e) => e.t && hit(e, p)).sort((a, b) => a.w * a.h - b.w * b.h)[0] || { raw: "" }).raw;
+
+module.exports = { TAOBAO, checkApp, judge, focusedField, textAt };

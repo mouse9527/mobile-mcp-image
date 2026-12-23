@@ -112,6 +112,7 @@ class Agent {
 		const obs = await phone.observe();
 		let bad = rules.judge(obs, action, p);
 		rec.check_ms = ms(t);
+		if (p) rec.landing = brief(rules.textAt(obs, p));
 		if (bad && bad.stop) throw new Halt("blocked", bad.rule, bad.detail);
 		const old = action.name === "type_text" && !bad ? rules.focusedField(obs).raw : "";
 		if (old.length > 40) bad = { rule: "no_search_box", detail: "输入框里已有很长的文字" };
@@ -179,7 +180,7 @@ class Agent {
 			rec.cost_cny = Number(this.budget.run().toFixed(5));
 			this.timings.push(rec);
 			fs.appendFileSync(path.join(this.cfg.out, "steps.jsonl"), JSON.stringify(rec) + "\n", { mode: 0o600 });
-			const { target, text, ...safe } = rec; // stderr ends up in container logs: no on-screen text there
+			const { target, landing, text, ...safe } = rec; // stderr ends up in container logs: no on-screen text there
 			this.log({ event: "step", ...safe });
 		}
 	}

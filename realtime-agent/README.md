@@ -105,7 +105,8 @@ Accepted for this trial:
 In `--out`, mode 0600:
 
 - `steps.jsonl`: per step `frame_ms` (screenshot and foreground app), `model_ms`, `check_ms` (reading and rules), `act_ms`,
-  `total_ms` (with the 0.7 s wait for the page to settle), the point, the refusal, the cost so far
+  `total_ms` (with the 0.7 s wait for the page to settle), the point, what the model
+  aimed at (`target`) and what is written there (`landing`), the refusal, the cost so far
 - `summary.json`: result, steps, actions, refusals per rule, the median of each time, cost, whether the phone was released
 
 Screenshots stay in memory and are never written to disk. The two files hold on-screen text: do not publish them, delete them

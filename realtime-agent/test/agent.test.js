@@ -65,7 +65,7 @@ test("search, open a product, read the price, to the end", async () => {
 	assert.equal(h.phone.count("mobile_list_elements_on_screen"), 5, "one reading per action");
 	for (const s of r.stepsLog.slice(0, 5)) for (const k of ["frame_ms", "model_ms", "check_ms", "act_ms", "total_ms", "cost_cny"]) assert.equal(typeof s[k], "number", k);
 	for (const k of ["frame_ms", "model_ms", "check_ms", "act_ms", "total_ms"]) assert.equal(typeof r.median[k], "number", k);
-	assert.deepEqual(r.stepsLog[4].px, [305, 1351]);
+	assert.deepEqual([r.stepsLog[4].px, r.stepsLog[4].landing], [[305, 1351], "某品牌抽纸整箱家庭装 24 包 29.9元 3000+人付款 先用后付"]);
 	assert.ok(Math.abs(r.cost_cny - 6 * costOf(USAGE)) < 1e-3);
 });
 
