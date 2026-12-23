@@ -4,7 +4,9 @@
 const assert = require("node:assert");
 const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
+const crypto = require("node:crypto");
 const http = require("node:http");
+const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -466,20 +468,116 @@ async function main() {
 	for (const x of [SECRET, TITLE.text, BUY.text, APP, "旧词", "新词"]) assert.ok(!on.log.includes(x), "no screen content in the log");
 	ok("log has outcome, reason and timings, no screen content");
 
-	// ---- the read-only check for a real phone (guard_probe.js), piped into node as documented there
-	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200]))], { over: [{ title: SECRET, rect: [0, 100, 1200, 100] }] });
-	const probe = await new Promise((resolve) => {
-		const p = execFile(process.execPath, ["-"], { env: ENV, cwd: path.join(__dirname, "..") }, (e, stdout, stderr) => resolve({ e, stdout, stderr }));
-		p.stdin.end(["guard.js", "smoke/guard_probe.js"].map((f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8")).join(""));
+	await probeTests();
+}
+
+// ---- the read-only check for a real phone (guard_probe.js), piped into node as documented there. It must not run adb or
+// mobilecli at all: both are traps here. What it talks to instead: an adb server, mobilecli's daemon socket, a DeviceServer
+async function probeTests() {
+	const home = path.join(dir, "cli"), trap = path.join(dir, "started");
+	fs.mkdirSync(home);
+	const dex = Buffer.alloc(120, "x");
+	dex.write("dex\n038\0", 0, "latin1");
+	dex.writeUInt32LE(120, 32);
+	const setsTrap = `require("node:fs").appendFileSync(${JSON.stringify(trap)}, "x");`;
+	const cli = path.join(home, "mobilecli.js"), adbTrap = path.join(home, "adb.js");
+	fs.writeFileSync(cli, Buffer.concat([Buffer.from(setsTrap + "/*"), dex, Buffer.from("*/")]));
+	fs.writeFileSync(adbTrap, setsTrap);
+	fs.writeFileSync(path.join(home, "package.json"), JSON.stringify({ version: "1.0.21" }));
+	const LEAK = `${SECRET} ${DEV} 192.0.2.7:41234`; // in every error the fakes give
+	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词"];
+	const asked = [];
+	let w; // what is there in this case
+
+	const deviceServer = http.createServer((req, res) => {
+		let body = "";
+		req.on("data", (c) => (body += c)).on("end", () => {
+			const { method, params } = JSON.parse(body);
+			asked.push(method);
+			if (w.deviceServer === "dead") return req.socket.destroy();
+			const result = method === "device.version" ? { dexSha256: w.dex } : { hierarchy: state().roots };
+			if (method === "device.dump.ui") assert.deepStrictEqual(params, { waitUntilIdle: 2000, full: true });
+			res.end(JSON.stringify(method === "device.dump.ui" && w.dumpFails ? { error: { code: -32603, message: `Internal error: ${LEAK}` } } : { result }));
+		});
 	});
-	assert.ok(!probe.e, probe.stderr);
-	const found = JSON.parse(probe.stdout);
-	assert.deepStrictEqual([found.app_page, found.stable, found.page, found.trees.length, found.touch.map((w) => w.name)], [true, true, 0, 1, ["(other)", `1a2b3c ${FOCUS}`]]);
+	const adbServer = net.createServer((s) => {
+		let buf = "";
+		s.on("error", () => {}).on("data", async (c) => {
+			buf += c;
+			while (buf.length >= 4 && buf.length >= 4 + parseInt(buf.slice(0, 4), 16)) {
+				const n = 4 + parseInt(buf.slice(0, 4), 16), q = buf.slice(4, n);
+				buf = buf.slice(n);
+				const say = (t) => s.end(`OKAY${Buffer.byteLength(t).toString(16).padStart(4, "0")}${t}`);
+				if (q === "host:devices") say(w.devices.map((d) => `${d}\tdevice\n`).join(""));
+				else if (q === "host:list-forward") say(w.forward ? `${DEV} tcp:1 localabstract:else\n${DEV} tcp:${deviceServer.address().port} localabstract:mobilecli-server\n` : "");
+				else if (q === `host:transport:${DEV}` && !w.shellFails) s.write("OKAY");
+				else if (q.startsWith("shell:") && !w.shellFails) {
+					execFile(process.execPath, [ENV.WAKE_ADB, "-s", DEV, "shell", q.slice(6)], { env: ENV }, (e, out) => s.end(`OKAY${w.noise || ""}${out}`));
+				} else s.end(`FAIL0030${LEAK}`);
+			}
+		});
+	});
+	const sock = path.join(home, "daemon.sock");
+	const daemon = net.createServer((s) => s.on("error", () => {}));
+	await Promise.all([[deviceServer, 0, "127.0.0.1"], [adbServer, 0, "127.0.0.1"], [daemon, sock]].map(([x, ...at]) => new Promise((r) => x.listen(...at, r))));
+
+	const probe = async (changes = {}) => {
+		w = { devices: [DEV], forward: true, dex: crypto.createHash("sha256").update(dex).digest("hex"), version: "1.0.21", ...changes };
+		asked.length = 0;
+		if (w.version) fs.writeFileSync(path.join(home, "daemon.pid"), JSON.stringify({ pid: 1, version: w.version }));
+		else fs.rmSync(path.join(home, "daemon.pid"));
+		const env = { ...ENV, MOBILECLI_PATH: w.cli || cli, WAKE_ADB: adbTrap, MOBILECLI_HOME: w.home || home, ANDROID_ADB_SERVER_PORT: String(w.adbPort || adbServer.address().port) };
+		const r = await new Promise((resolve) => {
+			const p = execFile(process.execPath, ["-"], { env, cwd: path.join(__dirname, "..") }, (e, stdout, stderr) => resolve({ code: e ? e.code : 0, stdout, stderr }));
+			p.stdin.end(["guard.js", "smoke/guard_probe.js"].map((f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8")).join(""));
+		});
+		assert.ok(!fs.existsSync(trap), "neither adb nor mobilecli was run");
+		assert.deepStrictEqual(acted(), []);
+		assert.strictEqual(r.stderr, "");
+		for (const x of secrets) assert.ok(!r.stdout.includes(x), `no texts and no addresses: ${r.stdout}`);
+		return { code: r.code, ...JSON.parse(r.stdout) };
+	};
+
+	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200]))], { over: [{ title: SECRET, rect: [0, 100, 1200, 100] }] });
+	const found = await probe();
+	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.trees.length, found.touch.map((x) => x.name)], [0, true, true, true, 0, 1, ["(other)", `1a2b3c ${FOCUS}`]]);
 	assert.deepStrictEqual([found.taps, found.texts], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
 	assert.deepStrictEqual(found.in_the_way.map((x) => [x.rect, x.times]), [[[0, 2380, 1200, 200], 2]]);
-	assert.ok(![TITLE.text, BUY.text, "旧词", SECRET].some((x) => probe.stdout.includes(x)), "no texts");
-	assert.deepStrictEqual(state().calls, ["devices", `-s ${DEV} shell dumpsys window displays`, `cli dump ui --format raw --full --device ${DEV}`, `-s ${DEV} shell dumpsys window displays; dumpsys input`], "one reading, nothing else");
-	ok("guard_probe.js: one reading, no action, no texts printed");
+	assert.deepStrictEqual(asked, ["device.version", "device.dump.ui"]);
+	assert.deepStrictEqual(state().calls, [`-s ${DEV} shell dumpsys window displays`, `-s ${DEV} shell dumpsys window displays; dumpsys input`], "one reading, nothing else");
+	ok("guard_probe.js: one reading through the servers that are there; adb and mobilecli are not run; no texts printed");
+
+	const nothing = path.join(dir, "nothing");
+	fs.mkdirSync(nothing);
+	const noDex = path.join(nothing, "mobilecli.js");
+	fs.writeFileSync(noDex, setsTrap);
+	fs.writeFileSync(path.join(nothing, "package.json"), JSON.stringify({ version: "1.0.21" }));
+	for (const [changes, step, reason] of [
+		[{ cli: noDex }, "installed", "unknown_build"],
+		[{ adbPort: 1 }, "adb_server", "not_running"],
+		[{ devices: [] }, "phone", "not_exactly_one"],
+		[{ devices: [DEV, "192.0.2.7:41234"] }, "phone", "not_exactly_one"],
+		[{ home: nothing }, "mobilecli_daemon", "not_running"],
+		[{ version: null }, "mobilecli_daemon", "not_running"],
+		[{ version: "1.0.20" }, "mobilecli_daemon", "other_version"],
+		[{ forward: false }, "device_server", "not_running"],
+		[{ deviceServer: "dead" }, "device_server", "not_running"],
+		[{ dex: "00" }, "device_server", "other_version"],
+	]) {
+		setPhone([page()]);
+		assert.deepStrictEqual(await probe(changes), { code: 1, ok: false, step, reason }, JSON.stringify(changes));
+		assert.deepStrictEqual(state().calls, [], `${step}: nothing read`);
+	}
+	ok("guard_probe.js: something missing or of another version: says what, reads nothing, starts nothing");
+
+	for (const [changes, reason, phone] of [[{ shellFails: true }, "focus_failed"], [{ dumpFails: true }, "tree_failed"], [{ noise: `${LEAK}\n`, }, "windows_format", { inputFormat: "unknown", over: [{ title: LEAK, rect: [0, 0, 9, 9] }] }]]) {
+		setPhone([page()], phone);
+		assert.deepStrictEqual(await probe(changes), { code: 1, ok: false, step: "read", reason });
+	}
+	setPhone([]);
+	assert.deepStrictEqual(await probe(), { code: 1, ok: false, step: "read", reason: "tree_empty" });
+	ok("guard_probe.js: errors that carry screen texts and addresses: only step and reason are printed");
+	for (const x of [deviceServer, adbServer, daemon]) x.close();
 }
 
 main().then(() => 0, (e) => { console.error(e); return 1; }).then((code) => {

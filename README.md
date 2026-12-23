@@ -230,7 +230,8 @@ mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
 | A phone whose `dumpsys input` looks different, or mobilecli falling back to `uiautomator dump` (one window) | Reading fails; nothing is sent |
 
 To check this on a real phone without deploying anything or touching the screen: `smoke/guard_probe.js` (one reading, prints
-counts, window names and positions, no texts).
+counts, window names and positions, no texts). It runs neither `adb` nor `mobilecli`, because these start or replace their
+servers when missing or outdated; it only talks to servers that are already up, and stops with a fixed `step` / `reason` otherwise.
 
 Logs: one `guard` event per call with outcome, reason and timings, never texts, ids or positions.
 

@@ -38,13 +38,26 @@ const cliPath = () => process.env.MOBILECLI_PATH || require("@mobilenext/mobile-
 
 // ---- reading
 
+const fail = (code, message) => Object.assign(new Error(message), { code });
+// how the phone is asked; smoke/guard_probe.js brings its own
+const COMMANDS = {
+	shell: (device, cmd) => exec(ADB, ["-s", device, "shell", cmd], 8000),
+	tree: async (device) => {
+		const r = await exec(cliPath(), ["dump", "ui", "--format", "raw", "--full", "--device", device], 30000);
+		let reply = null;
+		try { reply = JSON.parse(r.out); } catch { /* below */ }
+		if (!reply || reply.status !== "ok") throw fail("tree_failed", `mobilecli 读界面失败：${String((reply && reply.error) || r.err || "没有可解析的输出").trim().slice(0, 300)}`);
+		return String((reply.data || {}).rawData || "");
+	},
+};
+
 // The focused window. Named by its activity for an app's page and its dialogs; anything else (notification shade, popup, "not
 // responding" dialog) has another name and is reported without package. mobilecli's own query would name the app BEHIND it.
 // touch: also the windows that take touches, from the same command, so that the list is never older than the focus
-async function focusedWindow(device, touch) {
+async function focusedWindow(device, via, touch) {
 	for (const until = Date.now() + FOCUS_WAIT; ;) {
-		const r = await exec(ADB, ["-s", device, "shell", `dumpsys window displays${touch ? "; dumpsys input" : ""}`], 8000);
-		if (!r.ok) throw new Error(`读不到前台窗口：${r.err.trim().slice(0, 200)}`); // never r.out: it may be screen content
+		const r = await via.shell(device, `dumpsys window displays${touch ? "; dumpsys input" : ""}`);
+		if (!r.ok) throw fail("focus_failed", `读不到前台窗口：${r.err.trim().slice(0, 200)}`); // never r.out: it may be screen content
 		const found = [...new Set([...r.out.matchAll(/mCurrentFocus=(Window\{.*\})/g)].map((m) => m[1]))];
 		if (found.length || Date.now() >= until) {
 			const window = found.length === 1 ? found[0] : null; // two displays with a focus each: not known which one counts
@@ -64,7 +77,7 @@ const rects = (s) => [...s.matchAll(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/g)].
 function touchWindows(out, focusedName) {
 	const lines = [...out.matchAll(INPUT_WINDOW)];
 	// a line that is not understood may be the window that matters
-	if (!lines.length || lines.length !== [...out.matchAll(/, inputConfig=.*, touchableRegion=/g)].length) throw new Error("读不出系统的触摸窗口清单（dumpsys input 的格式不认识）");
+	if (!lines.length || lines.length !== [...out.matchAll(/, inputConfig=.*, touchableRegion=/g)].length) throw fail("windows_format", "读不出系统的触摸窗口清单（dumpsys input 的格式不认识）");
 	const all = lines.filter((m) => !/\b(NOT_VISIBLE|SPY)\b/.test(m[3])).map((m) => ({ name: m[1], display: m[2],
 		rect: rects(m[4])[0], touch: /\bNOT_TOUCHABLE\b/.test(m[3]) ? [] : rects(m[5]), uid: m[6] }));
 	const hash = String(focusedName).match(/^Window\{(\S+) /);
@@ -89,17 +102,13 @@ function pageWindow(windows, els) {
 }
 const fullName = (pkg, activity) => (activity.startsWith(".") ? pkg + activity : activity);
 
-async function dump(device) {
-	const r = await exec(cliPath(), ["dump", "ui", "--format", "raw", "--full", "--device", device], 30000);
-	let reply = null;
-	try { reply = JSON.parse(r.out); } catch { /* below */ }
-	if (!reply || reply.status !== "ok") throw new Error(`mobilecli 读界面失败：${String((reply && reply.error) || r.err || "没有可解析的输出").trim().slice(0, 300)}`);
-	const raw = String((reply.data || {}).rawData || "");
+async function dump(device, via) {
+	const raw = await via.tree(device);
 	// mobilecli falls back to `uiautomator dump` (XML): the active window only, so nothing lying over it would be seen
-	if (!raw.startsWith("{")) throw new Error("mobilecli 只拿到单个窗口的界面，看不出上面有没有别的窗口");
+	if (!raw.startsWith("{")) throw fail("tree_failed", "mobilecli 只拿到单个窗口的界面，看不出上面有没有别的窗口");
 	const els = flatten(JSON.parse(raw).hierarchy || []);
 	// the same condition as mobile-mcp's "No UI hierarchy", which screen.js knows how to recover from
-	if (!els.some((e) => e.text || e.label || e.hint || e.id || e.clickable)) throw new Error("No UI hierarchy: 界面上没有任何可识别的元素");
+	if (!els.some((e) => e.text || e.label || e.hint || e.id || e.clickable)) throw fail("tree_empty", "No UI hierarchy: 界面上没有任何可识别的元素");
 	return els;
 }
 
@@ -121,12 +130,12 @@ function flatten(roots) {
 }
 
 // The elements belong to the focused window only if the same window has the focus before and after they are read (stable)
-async function snapshot(device) {
+async function snapshot(device, via = COMMANDS) {
 	const t = Date.now();
-	const before = (await focusedWindow(device)).app;
-	const elements = await dump(device);
+	const before = (await focusedWindow(device, via)).app;
+	const elements = await dump(device, via);
 	const read = Date.now();
-	const { app, windows } = await focusedWindow(device, true);
+	const { app, windows } = await focusedWindow(device, via, true);
 	return { app, stable: app.window !== null && app.window === before.window, page: pageWindow(windows, elements), windows, elements, read_ms: read - t, focus_ms: Date.now() - read };
 }
 async function look(device, log) {

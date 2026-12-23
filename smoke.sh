@@ -198,6 +198,10 @@ echo "ok: PHONE_GUARD: phone_act taps through the real mobile-mcp"
 out=$(guard_run phone_screen '{"device":"phone.lan:5555"}')
 echo "$out" | grep -q '"reason":"read_failed","detail":"mobilecli 读界面失败：.*phone.lan:5555' || fail "guard: real mobilecli: $out"
 echo "ok: PHONE_GUARD: phone_screen runs the mobilecli of the image"
+# guard_probe.js against the real files and the real adb server: recognises the mobilecli build, then finds no phone
+out=$(cat "$(dirname "$0")/guard.js" "$(dirname "$0")/smoke/guard_probe.js" | docker exec -i "$NAME-guard" /nodejs/bin/node - || true)
+[ "$out" = '{"ok":false,"step":"phone","reason":"not_exactly_one"}' ] || fail "guard_probe in the image: $out"
+echo "ok: guard_probe.js knows the mobilecli of the image and talks to the real adb server"
 docker rm -f "$NAME-guard" >/dev/null; rm -rf "$GDIR"
 
 echo "SMOKE PASS"
