@@ -247,9 +247,11 @@ async function main() {
 	// ---- windows whose content cannot be read are in no tree, but take touches all the same
 	const swipe = { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 };
 	const back = { action: "key", key: "BACK" };
-	const FULL = [0, 0, 1200, 2670];
+	const FULL = [0, 0, 1200, 2670], LAYER = [0, 100, 1200, 2570];
 	for (const [name, args] of [["tap", tapBuy], ["swipe", swipe], ["back", back]]) {
 		setPhone([page()], { over: [{ title: "PopupWindow:9f", rect: FULL, config: "NOT_FOCUSABLE" }] });
+		await refused(`${name}: exactly as large as the page: not known which of the two was read`, "window_unread", args);
+		setPhone([page()], { over: [{ title: "PopupWindow:9f", rect: LAYER, config: "NOT_FOCUSABLE" }] });
 		r = await refused(`${name}: unread layer over the whole page`, "page_covered", args);
 		assert.match(r.detail, /PopupWindow:9f/);
 		assert.deepStrictEqual(r.screen.windows.map((w) => [w.name, w.focused]), [["a00 PopupWindow:9f", undefined], [`1a2b3c ${FOCUS}`, true]], "the caller sees it too");
@@ -259,9 +261,9 @@ async function main() {
 		setPhone([page()], { over: [{ ...low, uid: 10200 }] });
 		await refused(`${name}: unread layer of the app`, reason, args);
 	}
-	setPhone([page()], { over: [{ title: "Bubble", rect: FULL, touch: [[1100, 2420, 100, 100], [0, 1480, 700, 40]] }] });
+	setPhone([page()], { over: [{ title: "Bubble", rect: LAYER, touch: [[1100, 2420, 100, 100], [0, 1480, 700, 40]] }] });
 	assert.strictEqual((await act(tapBuy)).outcome, "done", "only its touchable region counts");
-	setPhone([page()], { over: [{ title: "Bubble", rect: FULL, touch: [[1100, 2420, 100, 100], [0, 1480, 700, 40]] }] });
+	setPhone([page()], { over: [{ title: "Bubble", rect: LAYER, touch: [[1100, 2420, 100, 100], [0, 1480, 700, 40]] }] });
 	await refused("second rect of the region", "covered_by_window", swipe);
 	setPhone([page()], { over: [{ title: "Toast", rect: FULL, config: "NOT_FOCUSABLE | NOT_TOUCHABLE | TRUSTED_OVERLAY", uid: 10200 }, { title: "[Gesture Monitor] edge", rect: FULL, config: "NOT_FOCUSABLE | TRUSTED_OVERLAY | SPY" },
 		{ title: "Gone", rect: FULL, config: "NOT_VISIBLE" }, { title: "Empty", rect: FULL, touch: [] }], behind: [{ title: "Launcher", rect: FULL }] });
