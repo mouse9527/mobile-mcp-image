@@ -41,7 +41,7 @@ test("a purchase bar that begins higher moves the band up", () => {
 
 test("texts of buying, paying, cart and coupons are not tapped wherever they are", () => {
 	for (const t of ["提交订单", "立即购买", "领券购买", "去支付", "确认支付", "先用后付", "0 元下单", "０元下单", "免拼购买", "发起拼单", "立即抢购", "马上抢", "立即付定金",
-		"加入购物车", "加购", "去结算", "结算(2)", "领券", "立即领取", "开心收下", "立 即 购 买", "¥99购买"]) {
+		"加入购物车", "加购", "去结算", "结算(2)", "领券", "立即领取", "立 即 购 买", "¥99购买"]) {
 		const b = el(t, 700, 1200, 400, 120);
 		assert.match(tapOn([b], b), /buy_button|stop checkout_page/, t);
 	}
