@@ -106,9 +106,22 @@ const BOX = "\\[-?\\d+,-?\\d+\\]\\[-?\\d+,-?\\d+\\]";
 const INPUT_WINDOW = new RegExp(`^\\s*\\d+: name=('?)(.*)\\1, id=-?\\d+, displayId=(-?\\d+), inputConfig=(.*?), alpha=.*?, frame=(${BOX}), .*?` +
 	`applicationInfo\\.name=(.*?), applicationInfo\\.token=.*?, touchableRegion=(<empty>|${BOX}(?:\\|${BOX})*), ownerPid=\\S+, ownerUid=(\\d+), `, "gm");
 const rects = (s) => [...s.matchAll(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/g)].map((m) => m.slice(1).map(Number)).map(([l, t, r, b]) => [l, t, r - l, b - t]);
+// `dumpsys input` prints the dispatcher's state, then the one at the time of the last ANR if there was one (with windows long
+// gone), then the Java service's, which numbers its gesture monitors like windows. The first one, or null if it is not clear where
+// it ends: a title may hold line breaks and such a heading. So each heading may be there only once, in this order, nothing like a
+// window may stand in the Java part, and what follows the ANR heading must be a whole state. A title that forges one of those
+// hides only windows BEHIND its own (they are listed front to back): if the focused one is among them, no window has the focus
+const STATE_HEADINGS = /^(?:(Input Dispatcher State:)|(Input Dispatcher State at time of last ANR:)|[ \t]*Input Manager Service\b.*)$/gm;
+const stateHeadings = (out) => [...out.matchAll(STATE_HEADINGS)].map((m) => ({ kind: m[1] ? "now" : m[2] ? "last ANR" : "Java", at: m.index, end: m.index + m[0].length }));
+function dispatcherState(out) {
+	const heads = stateHeadings(out), parts = heads.map((h, i) => out.slice(h.end, heads[i + 1] && heads[i + 1].at));
+	if (!["now,Java", "now,last ANR,Java"].includes(heads.map((h) => h.kind).join())) return null;
+	const java = parts.pop();
+	return /touchableRegion=/.test(java) || parts.some((p) => count(p, /^\s*FocusedDisplayId: /gm) !== 1) ? null : parts[0];
+}
 function touchWindows(out) {
-	// after the current state comes the one at the time of the last ANR, with windows long gone
-	const [, state = ""] = out.split(/^Input Dispatcher State(?: at time of last ANR)?:$/m);
+	const state = dispatcherState(out);
+	if (state === null) throw unknownFormat("dumpsys input");
 	const display = state.match(/^\s*FocusedDisplayId: (-?\d+)$/m);
 	const keys = state.match(/^\s*FocusedWindows:(?: <none>)?\n((?:\s*displayId=-?\d+, name='.*'\n)*)/m);
 	const list = state.slice(state.search(/^\s*Display: -?\d+$/m));

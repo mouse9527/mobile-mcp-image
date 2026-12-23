@@ -16,7 +16,7 @@
 // On failure: {ok: false, step, reason}, both from fixed lists. Never an error text: it may hold screen content or addresses.
 // reason windows_format (Android's window lists are not understood; the screen's content is then not read at all), or a page
 // that is not recognised: also "formats", which says what is different, see there.
-/* global cliPath, snapshot, checkTap, chain, centre, count, readWindows, touchWindows, fullName, BOX, READ_WINDOW, INPUT_WINDOW */
+/* global cliPath, snapshot, checkTap, chain, centre, count, readWindows, touchWindows, dispatcherState, stateHeadings, fullName, BOX, READ_WINDOW, INPUT_WINDOW */
 (async () => {
 	const fs = require("node:fs"), net = require("node:net"), path = require("node:path"), crypto = require("node:crypto");
 	const REASONS = new Set(["unknown_build", "not_running", "not_exactly_one", "other_version", "focus_failed", "tree_failed", "tree_empty", "windows_format"]);
@@ -137,13 +137,13 @@
 			...rowsReport(rows, from < 0 ? [] : lines.slice(from, end < from ? undefined : end).filter((l) => !l.includes(MARK) && !/^\s*WindowInfo\[/.test(l)), READ_WINDOW) };
 	}
 
-	// the same cuts as touchWindows; where one fails, the lines are looked for in what there is
+	// the state touchWindows looks at; if it is not clear where that ends, the lines are looked for in what there is
 	function inputParts(out) {
-		const [, state = ""] = out.split(/^Input Dispatcher State(?: at time of last ANR)?:$/m);
-		const from = state.search(/^\s*Display: -?\d+$/m);
+		const state = dispatcherState(out), [, rest] = out.split(/^Input Dispatcher State(?: at time of last ANR)?:$/m);
+		const text = state === null ? rest || out : state, from = text.search(/^\s*Display: -?\d+$/m);
 		let section = "none";
-		const lines = (from < 0 ? state || out : state.slice(from)).split("\n").map((line) => ({ line, section: (section = (line.match(HEADINGS) || [null, section])[1]) }));
-		return { state, text: state || out, from, lines };
+		const lines = (from < 0 ? text : text.slice(from)).split("\n").map((line) => ({ line, section: (section = (line.match(HEADINGS) || [null, section])[1]) }));
+		return { state, text, from, lines };
 	}
 	const NUMBERED = /^\s*\d+: name=/;
 	// a heading there is only one of: how often it is there, and whether as expected
@@ -163,9 +163,9 @@
 		const numbered = lines.filter((l) => NUMBERED.test(l.line)), regions = lines.filter((l) => /touchableRegion=/.test(l.line));
 		const used = numbered.length ? numbered : regions, recognised = [...list.matchAll(INPUT_WINDOW)].length;
 		const row = (l) => { const at = l.search(/(^|[ ,])name=/); return NUMBERED.test(l) || at < 0 ? l : `0: ${l.slice(l.indexOf("name=", at))}`; };
-		return { understood: understood(touchWindows, out), state_heading: !!state,
-			display: { ok: /^\s*FocusedDisplayId: (-?\d+)$/m.test(state), ...heading(text, "FocusedDisplayId", /: -?\d+\r?$/) },
-			keys: { ok: /^\s*FocusedWindows:(?: <none>)?\n((?:\s*displayId=-?\d+, name='.*'\n)*)/m.test(state), ...heading(text, "FocusedWindows", /:( <none>)?\r?$/),
+		return { understood: understood(touchWindows, out), parts: { ok: state !== null, headings: stateHeadings(out).slice(0, 10).map((h) => h.kind) },
+			display: { ok: /^\s*FocusedDisplayId: (-?\d+)$/m.test(text), ...heading(text, "FocusedDisplayId", /: -?\d+\r?$/) },
+			keys: { ok: /^\s*FocusedWindows:(?: <none>)?\n((?:\s*displayId=-?\d+, name='.*'\n)*)/m.test(text), ...heading(text, "FocusedWindows", /:( <none>)?\r?$/),
 				entries: tally((keyEntries(text) || []).map((l) => (/^\s*displayId=-?\d+, name='.*'\r?$/.test(l) ? "ok" : /^\s*displayId=-?\d+, name=[^']/.test(l) ? "name without quotes" : /^\s*displayId=-?\d+, name='/.test(l) ? "something after the name" : "other fields before the name"))) },
 			list: { ok: from >= 0, ...heading(text, "Displays?", /Display: -?\d+\r?$/) },
 			numbered: count(list, /^\s*\d+: name=/gm), with_region: count(list, /touchableRegion=/g), recognised,

@@ -379,6 +379,39 @@ async function main() {
 	assert.strictEqual((await act(tapBuy)).outcome, "done", "the windows at the time of the last ANR do not count");
 	ok("window list of Android 13 to 16; not understood, even one rectangle of it: nothing sent; the list of the last ANR is ignored");
 
+	// ---- where the dispatcher's list ends. As on a real phone: 19 windows, most of them taking no touches, then the gesture
+	// monitors of the Java part, numbered as well but not windows of the list
+	const many = Array.from({ length: 17 }, (_, i) => ({ title: `Window ${i}`, rect: FULL, touch: i % 3 ? [] : undefined, config: ["NOT_VISIBLE | NOT_FOCUSABLE", "NOT_FOCUSABLE | NOT_TOUCHABLE", "NOT_FOCUSABLE | TRUSTED_OVERLAY | SPY"][i % 3] }));
+	const bar = node("FrameLayout", [0, 0, 1200, 100], {}, [node("TextView", [0, 0, 200, 100], { text: "12:00" })]);
+	for (const [name, args] of [["tap", tapBuy], ["swipe", swipe], ["back", back]]) {
+		for (const anr of [false, true]) {
+			setPhone([bar, page()], { over: many, anr });
+			assert.strictEqual((await act(args)).outcome, "done", `${name}: 19 windows and 2 gesture monitors${anr ? ", after an ANR" : ""}`);
+		}
+		setPhone([bar, page()], { over: many, rewrite: [[", id=9, displayId=0, inputConfig", ", displayId=0, inputConfig"]] });
+		await refused(`${name}: one of the 19 without id`, "read_failed", args);
+		setPhone([bar, page()], { over: many, java: false });
+		await refused(`${name}: no Java part, so no end`, "read_failed", args);
+		setPhone([bar, page()], { over: many, rewrite: [["inputChannelToken=", "touchableRegion="]] });
+		await refused(`${name}: something like a window in the Java part`, "read_failed", args);
+		setPhone([bar, page()], { over: many, anr: true, rewrite: [["(last ANR:\\n  ANR:\\n  DispatchEnabled: true\\n)  FocusedDisplayId: 0\\n", "$1"]] });
+		await refused(`${name}: no whole state after the ANR heading`, "read_failed", args);
+		// headings in a title, in front of the page and behind it; also after a first line that looks like a complete row
+		const row = ", id=1, displayId=0, inputConfig=NOT_VISIBLE, alpha=1, frame=[0,0][9,9], globalScale=1, applicationInfo.name=, applicationInfo.token=<null>, touchableRegion=<empty>, ownerPid=1, ownerUid=1, x";
+		for (const heading of ["Input Manager Service (Java) State:", "  Input Manager Service", "Input Dispatcher State at time of last ANR:", "Input Dispatcher State:"]) {
+			for (const title of [`x\n${heading}`, `x\n${heading}\n    7: name=y`, `x${row}\n${heading}`, `x${row}\n${heading}\n    7: name=y`]) {
+				for (const where of ["over", "behind"]) {
+					setPhone([page()], { [where]: [{ ...low, title }] });
+					await refused(`${name}: title ${where} with ${JSON.stringify(title.slice(-60))}`, "read_failed", args);
+				}
+			}
+		}
+		// a whole forged ANR state: the page, which is behind it, is then not in the list any more
+		setPhone([page()], { over: [{ ...low, title: `x${row}\nInput Dispatcher State at time of last ANR:\n  ANR:\n  FocusedDisplayId: 0\n    7: name=y` }] });
+		await refused(`${name}: forged ANR state in front of the page`, "screen_changing", args);
+	}
+	ok("where the dispatcher's list ends: gesture monitors of the Java part and the last ANR do not count; not clear, or a heading in a title: nothing sent");
+
 	// ---- swipe, back, type
 	setPhone([page()]);
 	r = await act({ action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500, distance: 700 });
@@ -668,7 +701,7 @@ async function probeTests() {
 	assert.deepStrictEqual([d.ok, d.step, d.reason, d.formats.crlf, d.formats.denied], [false, "read", "windows_format", false, false]);
 	assert.deepStrictEqual(d.formats.accessibility, { understood: false, header: true, entries: 2, lines: 2, recognised: 0, on_default_display: 0, focused: 0, start: { ok: 2 }, first_field: { ok: 2 },
 		stops: { "layer: missing": 2 }, fields: { ...LISTED, layer: field({}) }, order: without(LISTED_ORDER, "layer") });
-	assert.deepStrictEqual(d.formats.input, { understood: true, state_heading: true, display: { ok: true, lines: 1, as_expected: 1 }, keys: { ok: true, lines: 1, as_expected: 1, entries: { ok: 1 } },
+	assert.deepStrictEqual(d.formats.input, { understood: true, parts: { ok: true, headings: ["now", "Java"] }, display: { ok: true, lines: 1, as_expected: 1 }, keys: { ok: true, lines: 1, as_expected: 1, entries: { ok: 1 } },
 		list: { ok: true, lines: 1, as_expected: 1 }, numbered: 2, with_region: 2, recognised: 2, numbered_ok: true, with_region_ok: true, rows_from: "numbered lines", sections: { Windows: 2 },
 		stops: {}, fields: TOUCH, order: TOUCH_ORDER });
 	assert.deepStrictEqual(d.formats.focus, FOCUS_FINE);
@@ -705,6 +738,8 @@ async function probeTests() {
 	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.list, d.formats.input.sections], [true, false, { ok: false, lines: 1, as_expected: 0 }, { TouchStates: 1, Windows: 2 }]);
 	d = await changed([["^ACCESSIBILITY[^]*?(?=INPUT MANAGER)", "Permission Denial: account 8899\n"]]);
 	assert.deepStrictEqual([d.ok, d.page, d.formats.denied, d.formats.accessibility.entries, d.formats.accessibility.header], [true, null, true, 0, false]);
+	d = await changed([], { java: false });
+	assert.deepStrictEqual([d.reason, d.formats.input.parts, d.formats.input.recognised], ["windows_format", { ok: false, headings: ["now"] }, 2]);
 	ok("guard_probe.js: window lists not understood (missing, extra, renamed, moved field, other value, heading, line ends; one list or both): says where, reads no content");
 
 	// ---- the activity of the focused window: only what is certainly not from a title
@@ -730,7 +765,7 @@ async function probeTests() {
 	// ---- titles with line breaks and fields of their own, a field name nobody knows with nothing but signs, headings: whatever a
 	// title says, the report has only words from the probe itself (probe() looks for the texts) and none of the signs
 	const SIGNS = "<<~#~>>[|:;|](((=)))";
-	const WORDS = new Set([...fs.readFileSync(path.join(__dirname, "guard_probe.js"), "utf8").matchAll(/[A-Za-z][\w.]*/g)].map((m) => m[0]));
+	const WORDS = new Set([...(fs.readFileSync(path.join(__dirname, "guard_probe.js"), "utf8") + fs.readFileSync(path.join(__dirname, "..", "guard.js"), "utf8")).matchAll(/[A-Za-z][\w.]*/g)].map((m) => m[0]));
 	const onlyOwnWords = (x, name) => {
 		for (const s of Array.isArray(x) ? x : Object.entries(x).flat()) {
 			if (s && typeof s === "object") onlyOwnWords(s, name);

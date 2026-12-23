@@ -9,7 +9,7 @@
 // over / behind = more windows without a tree, {title, rect, touch, touchText, frameText, config, uid, hash, a11y}, a11y = the
 // accessibility service lists it too (its content just cannot be read). To disagree with that: a11yFocus = id, inputFocus = name
 // ("" = none, null = not printed), owner = the activity the focused window belongs to ("" = none; default as its title says). inputFormat = 13 | 14 | 16 (default) | "unknown"; listFormat =
-// "unknown"; titleTail = put after every title in that list; rewrite = [[expression, replacement]] = what a vendor changed in the lists; anr = the windows at the time of the last ANR are printed as well
+// "unknown"; java = false: without the Java part of `dumpsys input`; titleTail = put after every title in that list; rewrite = [[expression, replacement]] = what a vendor changed in the lists; anr = the windows at the time of the last ANR are printed as well
 "use strict";
 const { withState } = require("./fake_state.js");
 const box = ([x, y, w, h]) => `[${x},${y}][${x + w},${y + h}]`;
@@ -42,7 +42,8 @@ function input(st) {
 		(keys === null ? "" : keys ? `  FocusedWindows:\n    displayId=0, name='${keys}'\n` : "  FocusedWindows: <none>\n") + "  FocusRequests:\n    displayId=0, name='5e5e Older' result='OK'\n" +
 		`  TouchStates:\n      0: name='1a2b3c x', pointerIds=0x1, targetFlags=0x105\n  Display: 0\n    logicalSize=1200x2670\n    Windows:\n${list}  mMaximumObscuringOpacityForTouch: 0.800000\n  DisplayTopologyGraph:\n    displayId=0, id=0\n  RecentQueue: length=1\n    MotionEvent, age=9ms\n`;
 	return `INPUT MANAGER (dumpsys input)\n\nInput Dispatcher State:\n${state(focus, inputWindows(st))}` + (st.anr
-		? `\nInput Dispatcher State at time of last ANR:\n  ANR:\n${state("dead Old", inputWindows({ focus: st.focus, roots: st.roots, over: [{ title: "Old", hash: "dead", rect: [0, 0, 1200, 2670] }] }))}` : "");
+		? `\nInput Dispatcher State at time of last ANR:\n  ANR:\n${state("dead Old", inputWindows({ focus: st.focus, roots: st.roots, over: [{ title: "Old", hash: "dead", rect: [0, 0, 1200, 2670] }] }))}` : "") + (st.java === false ? "" : `\n\nInput Manager Service (Java) State:\n  Gesture Monitors (implemented as spy windows):\n` +
+		["swipe-up", "edge-swipe"].map((n, i) => `    ${i}: name='[Gesture Monitor] ${n}', inputChannelToken=os.BinderProxy@${i}e4 displayId=0\n`).join("") + "  mAdditionalDisplayInputProperties:\n    <none>\n");
 }
 const out = withState((st) => {
 	let out = "";
