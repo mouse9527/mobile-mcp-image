@@ -10,9 +10,9 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { Agent } = require("../lib/agent.js");
+const { TAOBAO } = require("../lib/rules.js");
 
 const W = 1200, H = 2670;
-const TAOBAO = "com.taobao.taobao";
 const listen = (srv) => new Promise((r) => srv.listen(0, "127.0.0.1", () => r(srv.address().port)));
 
 // one element as mobile-mcp prints it with format=json; `go` (screen name or function) is what a tap on it does
@@ -30,7 +30,7 @@ function jpeg(w = 532, h = 1184, bytes = 3000) {
 class FakePhone {
 	constructor() { this.reset({}); }
 
-	// screens: {name: {els, pkg?, activity?}}; hooks: before(name, args) runs ahead of every tool, may throw or take its time
+	// screens: {name: {els, pkg?, activity?, back?}}; hooks: before(name, args) runs ahead of every tool, may throw or take its time
 	reset({ screens = {}, start = "home", prefix = "", before = () => {}, image = () => jpeg() }) {
 		Object.assign(this, { screens, at: start, prefix, before, image, log: [], launched: false, typed: [] });
 	}
@@ -67,6 +67,7 @@ class FakePhone {
 				return `Typed text: ${args.text}`;
 			case "mobile_press_button":
 				if (args.button === "BACKSPACE") this.edit((t) => t.slice(0, -1));
+				if (args.button === "BACK" && s.back) this.at = s.back;
 				return `Pressed the button: ${args.button}`;
 			case "mobile_swipe_on_screen": return `Swiped ${args.direction}`;
 			default: throw new Error(`unknown tool ${name}`);
@@ -84,15 +85,15 @@ class FakePhone {
 		for (const [i, s] of args.steps.entries()) {
 			try { out.push(`Step ${i + 1} (${s.name}): ${await this.tool(s.name, s.arguments)}`); } catch (e) {
 				out.push(`Step ${i + 1} (${s.name}) failed: ${e.message}`);
-				break;
+				if (args.stopOnError !== false) break;
 			}
 		}
 		return [{ type: "text", text: out.join("\n") }];
 	}
 
 	async serve() {
-		const names = ["mobile_list_available_devices", "mobile_get_screen_size", "mobile_get_foreground_app", "mobile_launch_app", "mobile_take_screenshot",
-			"mobile_batch_commands", "mobile_open_url", "mobile_click_on_screen_at_coordinates", "mobile_swipe_on_screen", "mobile_type_keys", "mobile_press_button"];
+		// what the restricted key of the trial allows: every other tool is only reachable inside a batch
+		const names = ["mobile_list_available_devices", "mobile_get_screen_size", "mobile_get_foreground_app", "mobile_take_screenshot", "mobile_batch_commands"];
 		this.srv = http.createServer((req, res) => {
 			let body = "";
 			req.on("data", (c) => (body += c));
@@ -218,10 +219,10 @@ async function setup() {
 		const out = path.join(root, `run${++n}`);
 		fs.mkdirSync(out);
 		const { timing, ...rest } = over;
-		return { app: { pkg: TAOBAO, name: "淘宝" }, goal: "搜索纸巾，读出前三个价格", allowCart: false, maxCart: 1, maxSteps: 40, maxMs: 20000, maxCny: 27,
+		return { goal: "搜索纸巾，读出前三个价格", maxSteps: 40, maxMs: 20000, maxCny: 27,
 			ledger: path.join(out, "ledger.jsonl"), out, stopFile: path.join(out, "STOP"), holder: "agent-under-test", phone: { url, key: "", maxImageB64: 226000 },
 			model: { url: h.modelUrl, key: "test-key", model: "openai/qwen3.8-omni-flash-realtime" }, turnsPerSession: 20,
-			timing: { settleMs: 0, frameGapMs: 0, modelTimeoutMs: 3000, backoffMs: [10, 10, 10], phoneTimeoutMs: 5000, heldTimeoutMs: 5000, frameTries: 4, queueRetryMs: 50, queueMaxMs: 0, launchWaitMs: 1000, stopPollMs: 20, ...timing },
+			timing: { settleMs: 0, frameGapMs: 0, modelTimeoutMs: 3000, backoffMs: [10, 10, 10], phoneTimeoutMs: 5000, heldTimeoutMs: 5000, queueRetryMs: 50, queueMaxMs: 0, launchWaitMs: 1000, splashMs: 0, stopPollMs: 20, ...timing },
 			...rest };
 	};
 	// runs one scenario and checks what must hold after EVERY run: phone released, nothing pictorial on disk, no key in the files
@@ -238,7 +239,7 @@ async function setup() {
 		const all = files.map((f) => fs.readFileSync(path.join(cfg.out, f), "utf8")).join("\n");
 		const free = await h.free();
 		if (!free) await as("agent-under-test")("lease_release"); // for the next test
-		return { ...s, cfg, logs, stepsLog: read("steps.jsonl"), cartLog: read("cart.jsonl"), files, clean: !all.includes(jpeg().slice(0, 40)) && !all.includes("test-key"), free };
+		return { ...s, cfg, logs, stepsLog: read("steps.jsonl"), files, clean: !all.includes(jpeg().slice(0, 40)) && !all.includes("test-key"), free };
 	};
 	h.close = async () => {
 		gateway.kill();

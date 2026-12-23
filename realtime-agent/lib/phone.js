@@ -4,9 +4,8 @@
 const { Halt } = require("./stop.js");
 
 const BUSY = /手机正在被另一个任务使用/;
-const NEEDED = ["mobile_list_available_devices", "mobile_get_screen_size", "mobile_get_foreground_app", "mobile_launch_app",
-	"mobile_take_screenshot", "mobile_batch_commands", "mobile_click_on_screen_at_coordinates", "mobile_swipe_on_screen", "mobile_type_keys",
-	"mobile_press_button", "lease_status", "lease_release"];
+const NEEDED = ["mobile_list_available_devices", "mobile_get_screen_size", "mobile_get_foreground_app",
+	"mobile_take_screenshot", "mobile_batch_commands", "lease_status", "lease_release"]; // what a restricted key has to allow
 const FOREGROUND = /Foreground app: [^\n]*\(([\w.]+)\)(?:, activity: ([^\s]+))?/;
 const ELEMENTS = "Found these elements on screen: ";
 
@@ -37,7 +36,7 @@ function parseElements(json) {
 		const texts = [...new Set([s(e.text), s(e.label), s(e.name), s(e.value)].filter(Boolean))];
 		return { type: s(e.type), id: s(e.identifier), raw: texts.filter((t) => !texts.some((o) => o !== t && o.includes(t))).join(" "),
 			x: Number(c.x) || 0, y: Number(c.y) || 0, w: Number(c.width) || 0, h: Number(c.height) || 0,
-			focused: e.focused === true, selected: e.selected === true || e.checked === true };
+			focused: e.focused === true };
 	});
 }
 
@@ -102,22 +101,25 @@ class Phone {
 		return p;
 	}
 
+	// a failed step does not end the others; its line then says "Step N (...) failed: ..."
 	batch(steps) {
-		return this.call("mobile_batch_commands", { device: this.device, steps: steps.map(([name, args]) => ({ name, arguments: args || {} })) })
-			.then(({ text }) => {
-				const bad = text.match(/^Step \d+ \([^)]*\) failed: (.*)$/m);
-				if (bad) throw new PhoneError(bad[1].slice(0, 200));
-				return text;
-			});
+		return this.call("mobile_batch_commands", { device: this.device, stopOnError: false,
+			steps: steps.map(([name, args]) => ({ name, arguments: args || {} })) }).then((r) => r.text);
 	}
 
-	// A call that changes something on the phone. Only a proper answer proves that it is over: after an error, a timeout or a
-	// lost connection the tap may still be on its way, and then the phone must not be handed on (release)
+	// A call that changes something on the phone. An answer from mobile-mcp itself, good or bad, proves that it is over; after a
+	// timeout or a lost connection the tap may still be on its way, and then the phone must not be handed on (release)
 	change(name, args) {
 		this.stop.check(); // last look before it is sent
 		this.unconfirmed = name;
-		return this.stop.race(this.call(name, { device: this.device, ...args }).then((r) => { this.unconfirmed = null; return r; }, (e) => {
-			if (e instanceof Halt) this.unconfirmed = null; // "busy": the gateway did not run it
+		return this.stop.race(this.batch([[name, args]]).then((text) => {
+			if (!text.startsWith("Step 1 (")) throw new PhoneError("no answer to the action");
+			this.unconfirmed = null;
+			const bad = text.match(/^Step 1 \([^)]*\) failed: (.*)$/m);
+			if (bad) throw new PhoneError(bad[1].slice(0, 200));
+		}).catch((e) => {
+			// the gateway did not even try: phone busy, or its screen could not be switched on
+			if (e instanceof Halt || /没能自动点亮/.test(e.message)) this.unconfirmed = null;
 			throw e;
 		}));
 	}
@@ -161,7 +163,7 @@ class Phone {
 		}
 	}
 
-	// ---- reading. The caller reads the page before AND after the screenshot and sends the picture only if both are fine
+	// ---- reading. The foreground app is asked AFTER the screenshot: if someone switched apps, the picture is not used
 	async frame() {
 		for (const maxSize of [1184, 1000, 800]) {
 			const { image } = await this.stop.race(this.call("mobile_take_screenshot", { device: this.device, maxSize }));
@@ -171,27 +173,22 @@ class Phone {
 			if (!size) throw new PhoneError("screenshot is not a JPEG");
 			// rotated or cropped: positions in the picture would not be positions on the screen
 			if (Math.abs(size.w / size.h - this.screen.w / this.screen.h) > 0.02) throw new Halt("error", "geometry", "截图和屏幕比例对不上");
-			return image.data;
+			return { image: image.data, app: await this.foreground() };
 		}
 		throw new PhoneError("screenshot too large");
 	}
 
-	// foreground app, then the elements, in one call; the elements come last because they are what gets judged. JSON format:
-	// nothing trimmed, texts escaped, so the reply splits safely by line
+	// The one reading before an action: the elements, then the foreground app, in one call. With the question after the screenshot
+	// there is a look at the foreground app on both sides of the elements. JSON format: texts escaped, so the reply splits
+	// safely by line. Elements that cannot be read are an empty list: the rules then allow nothing but 返回
 	async observe() {
-		const read = async () => {
-			const text = await this.stop.race(this.batch([["mobile_get_foreground_app"], ["mobile_list_elements_on_screen", { format: "json" }]]));
-			const a = text.indexOf(ELEMENTS);
-			if (a < 0) throw new PhoneError("no element list");
-			return { app: parseApp(text.slice(0, a)), els: parseElements(text.slice(a + ELEMENTS.length)), screen: this.screen };
-		};
-		try { return await read(); } catch (e) {
-			if (e instanceof Halt) throw e;
-			return read(); // moving pages sometimes cannot be read; once more, reading changes nothing
-		}
+		const lines = (await this.stop.race(this.batch([["mobile_list_elements_on_screen", { format: "json" }], ["mobile_get_foreground_app"]]))).split("\n");
+		const list = lines.find((l) => l.startsWith("Step 1 (") && l.includes(ELEMENTS));
+		return { app: parseApp(lines.find((l) => l.startsWith("Step 2 (")) || ""),
+			els: list ? parseElements(list.slice(list.indexOf(ELEMENTS) + ELEMENTS.length)) : [], screen: this.screen };
 	}
 
-	// ---- acting: one change per request, and none without a reading judged directly before it (lib/agent.js)
+	// ---- acting: one change per request, so a stop leaves at most the one already on its way
 	tap(p) { return this.change("mobile_click_on_screen_at_coordinates", { x: p.x, y: p.y }); }
 	press(button) { return this.change("mobile_press_button", { button }); }
 	swipe(s) { return this.change("mobile_swipe_on_screen", s); }
@@ -218,6 +215,7 @@ class Phone {
 		const ms = () => Math.round(performance.now() - t);
 		if (!this.touched) return { released: true, ms: 0 };
 		await Promise.allSettled([...this.pending]);
+		await new Promise((r) => setImmediate(r)); // let change() take note of the answer first
 		if (this.unconfirmed) return { released: false, ms: ms(), held: this.unconfirmed };
 		return { released: await this.releaseOnce(), ms: ms() };
 	}

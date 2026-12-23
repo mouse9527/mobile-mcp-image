@@ -1,8 +1,8 @@
-// The loop: read, picture, read -> is this page allowed? -> model -> read again: still the same? -> rules -> one action. Every way out of it (finished, refused,
-// stopped, failed) goes through the same `finally`, which closes the model session and releases the phone.
+// The loop: picture -> model -> one reading of the screen -> rules -> one action. Every way out of it (finished, ended by a rule,
+// stopped, failed) goes through the same end of run(), which closes the model session and releases the phone.
 //
-// Files in cfg.out (0600): steps.jsonl (one line per step), cart.jsonl (what may now be in the cart), summary.json.
-// Screenshots are never written to disk. The three files contain on-screen text (product names, button texts).
+// Files in cfg.out (0600): steps.jsonl (one line per step), summary.json. Screenshots are never written to disk. The files
+// contain on-screen text (product names, prices).
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -14,33 +14,21 @@ const { TOOLS, instructions, parseCall } = require("./prompt.js");
 const rules = require("./rules.js");
 
 const BAD_ANSWERS = 3; // unusable answers in a row
+const SAME_REFUSAL = 3; // refusals in a row at the same place
 const ms = (t) => Math.round(performance.now() - t);
 // on-screen text kept in the record: short, long digit runs (phone / order numbers) masked
 const brief = (s, n = 60) => String(s || "").replace(/\d{7,}/g, "…").slice(0, n);
+const median = (list) => (list.length ? list.sort((a, b) => a - b)[Math.floor(list.length / 2)] : null);
 
 class Agent {
-	constructor(cfg, { log = () => {}, stop } = {}) {
+	constructor(cfg, { log = () => {} } = {}) {
 		const t = cfg.timing;
 		this.cfg = cfg;
 		this.log = log;
-		this.stop = stop || new StopControl({ maxMs: cfg.maxMs, stopFile: cfg.stopFile, pollMs: t.stopPollMs });
+		this.stop = new StopControl({ maxMs: cfg.maxMs, stopFile: cfg.stopFile, pollMs: t.stopPollMs });
 		this.budget = new Budget({ file: cfg.ledger, maxCny: cfg.maxCny });
 		this.phone = new Phone({ ...cfg.phone, holder: cfg.holder, timeoutMs: t.phoneTimeoutMs, heldTimeoutMs: t.heldTimeoutMs, stop: this.stop });
-		Object.assign(this, { session: null, sessions: 0, steps: 0, actions: 0, history: [], memos: [], note: "", cart: [],
-			seen: null, product: null, tapped: "", origin: "", inSheet: false });
-	}
-
-	write(file, obj) { fs.appendFileSync(path.join(this.cfg.out, file), JSON.stringify(obj) + "\n", { mode: 0o600 }); }
-
-	refuse(rule, detail) { throw new Halt("blocked", rule, detail); }
-
-	// reads the page; anything forbidden about it ends the run
-	async readPage() {
-		const obs = await this.phone.observe();
-		const bad = rules.checkPage(obs, this.cfg.app.pkg);
-		if (bad) this.refuse(bad.rule, bad.detail);
-		this.track(obs);
-		return obs;
+		Object.assign(this, { session: null, sessions: 0, steps: 0, actions: 0, history: [], memos: [], note: "", bad: 0, refusals: {}, last: null, timings: [] });
 	}
 
 	// ---- model
@@ -59,7 +47,7 @@ class Agent {
 		if (this.session && this.session.turns >= cfg.turnsPerSession) this.dropSession();
 		if (!this.session) {
 			this.session = new RealtimeSession({ ...cfg.model, timeoutMs: cfg.timing.modelTimeoutMs, frameGapMs: cfg.timing.frameGapMs,
-				instructions: instructions({ appName: cfg.app.name, goal: cfg.goal, allowCart: cfg.allowCart }, this.progress()), tools: TOOLS });
+				instructions: instructions(cfg.goal, this.progress()), tools: TOOLS });
 		}
 		const first = this.session.turns === 0;
 		if (first) {
@@ -76,36 +64,15 @@ class Agent {
 		return r;
 	}
 
-	// A picture that goes to the model lies between two readings of the same, allowed page. A forbidden page in either ends
-	// the run; if they differ (still loading, a popup coming or going) the picture is thrown away and taken again
-	async picture() {
-		const { frameTries, settleMs } = this.cfg.timing;
-		let before = await this.readPage();
-		for (let i = 0; i < frameTries; i++) {
-			const image = await this.phone.frame();
-			const after = await this.readPage();
-			this.seen = after;
-			if (rules.sameScreen(before, after)) return image;
-			before = after;
-			await this.stop.sleep(settleMs);
-		}
-		return this.refuse("screen_unstable", "页面一直在变，截图和读到的页面对不上");
-	}
-
-	// the page right now, which must still be the one in the picture the model answered to
-	async sameAsSeen() {
-		const obs = await this.readPage();
-		if (!rules.sameScreen(this.seen, obs)) this.refuse("screen_changed", "模型思考时页面变了");
-		return obs;
-	}
-
-	// a fresh frame for every try: after a reconnect the old one may be out of date
+	// a fresh picture for every try: after a reconnect the old one may be out of date
 	async look(rec) {
 		const { backoffMs } = this.cfg.timing;
 		for (let failures = 0; ;) {
 			let t = performance.now();
-			let image;
-			try { image = await this.picture(); } finally { rec.frame_ms = ms(t); }
+			const { image, app } = await this.phone.frame();
+			rec.frame_ms = ms(t);
+			const bad = rules.checkApp(app); // somebody else's app, a checkout or login page: the picture goes nowhere
+			if (bad) throw new Halt("blocked", bad.rule, bad.detail);
 			t = performance.now();
 			try {
 				const r = await this.ask(image);
@@ -123,93 +90,58 @@ class Agent {
 		}
 	}
 
-	// ---- which product is this? Known only while it is certain, otherwise null. On a product page: worked out anew each time
-	// from the tap that led there (origin). On the options sheet: the product of the page it was opened from
-	track(obs) {
-		const sheet = rules.sheetOpen(obs);
-		if (!sheet) this.product = rules.isProductPage(obs) ? rules.productTitle(obs, this.origin) : null;
-		else if (!this.inSheet && !rules.opensSheet(this.tapped)) this.product = null;
-		this.inSheet = sheet;
+	// ---- one action
+	// not carried out: remembered, told to the model, and the end of the run when it is the third in a row at the same place
+	refuse({ rule, detail }, p, rec) {
+		rec.refused = rule;
+		this.refusals[rule] = (this.refusals[rule] || 0) + 1;
+		const { w, h } = this.phone.screen;
+		const l = this.last;
+		const same = l && (p && l.p ? Math.abs(p.x - l.p.x) <= 0.05 * w && Math.abs(p.y - l.p.y) <= 0.03 * h : !p && !l.p && l.rule === rule);
+		this.last = { rule, p, times: same ? l.times + 1 : 1 };
+		if (this.last.times >= SAME_REFUSAL) throw new Halt("blocked", "repeated", `同一处连续被拦 ${SAME_REFUSAL} 次：${detail}`);
+		this.note = `上一步没有执行：${detail}。换个做法。`;
 	}
 
-	// 加入购物车 only on the options sheet, where all three facts the owner needs for cleaning up can be read
-	checkCart(obs) {
-		const { cfg } = this;
-		if (!cfg.allowCart) this.refuse("cart_not_allowed", "启动时没有打开加购");
-		if (this.cart.length >= cfg.maxCart) this.refuse("cart_limit", "到加购件数上限");
-		const d = rules.cartDetails(obs);
-		if (!d.sheet) this.refuse("cart_unrecordable", "不在规格弹窗里，读不到规格和数量");
-		if (!this.product) this.refuse("cart_unrecordable", "不能确定是哪件商品");
-		if (!d.sku) this.refuse("cart_unrecordable", "读不到唯一的已选规格");
-		if (d.quantity === null) this.refuse("cart_unrecordable", "读不到数量");
-		if (d.quantity !== 1) this.refuse("quantity", "数量不是 1");
-		return { t: new Date().toISOString(), step: this.steps, app: cfg.app.name, product: brief(this.product, 120), sku: brief(d.sku, 120), quantity: d.quantity };
-	}
-
-	// ---- one checked action. The reading that is judged is the last thing that happens before the change is sent
 	async act(action, rec) {
 		const { phone } = this;
-		const verdict = (r) => { if (!r.ok) this.refuse(r.rule, r.detail); return r; };
-		const t = performance.now();
-		const judged = () => { rec.check_ms = ms(t); };
-		let obs;
-		try { obs = await this.sameAsSeen(); } finally { judged(); }
-		const { w, h } = obs.screen;
+		const { w, h } = phone.screen;
+		const p = action.name === "tap" ? { x: Math.min(w - 1, Math.round((action.point[0] / 1000) * w)), y: Math.min(h - 1, Math.round((action.point[1] / 1000) * h)) } : null;
+		if (p) rec.px = [p.x, p.y];
+		let t = performance.now();
+		const obs = await phone.observe();
+		let bad = rules.judge(obs, action, p);
+		rec.check_ms = ms(t);
+		if (bad && bad.stop) throw new Halt("blocked", bad.rule, bad.detail);
+		const old = action.name === "type_text" && !bad ? rules.focusedField(obs).raw : "";
+		if (old.length > 40) bad = { rule: "no_search_box", detail: "输入框里已有很长的文字" };
+		if (bad) return this.refuse(bad, p, rec);
+		t = performance.now();
 		let did;
 		if (action.name === "tap") {
-			const p = { x: Math.min(w - 1, Math.round((action.point[0] / 1000) * w)), y: Math.min(h - 1, Math.round((action.point[1] / 1000) * h)) };
-			rec.px = [p.x, p.y];
-			const r = verdict(rules.judgeTap(obs, p, action.target));
-			rec.landing = brief(r.text);
-			if (!rules.sameSpot(this.seen, obs, p)) this.refuse("screen_changed", "落点上的元素和截图时不一样");
-			if (r.kind === "cart") {
-				// written down before the tap: from here on it may be in the cart, whatever happens next
-				const cart = this.checkCart(obs);
-				this.cart.push(cart);
-				this.write("cart.jsonl", cart);
-			}
 			await phone.tap(p);
-			did = `点了「${brief(r.text, 30)}」`;
-			this.tapped = r.text;
-			// closing something, or choosing options, stays with the same product; anything else may have led to another one
-			if (!this.inSheet && !rules.opensSheet(r.text) && !rules.dismisses(r.text)) this.origin = r.text;
+			did = `点了「${brief(action.target, 30)}」`;
 		} else if (action.name === "swipe") {
-			if (rules.keyboardMayBeOpen(obs)) this.refuse("keyboard", "输入框有焦点，滑动可能划在键盘上");
 			const vertical = action.direction === "up" || action.direction === "down";
 			const from = { up: [0.5, 0.7], down: [0.5, 0.3], left: [0.8, 0.5], right: [0.2, 0.5] }[action.direction];
 			await phone.swipe({ direction: action.direction, x: Math.round(from[0] * w), y: Math.round(from[1] * h), distance: Math.round(vertical ? 0.4 * h : 0.6 * w) });
 			did = `滑动 ${action.direction}`;
 		} else if (action.name === "type_text") {
-			const seen = verdict(rules.judgeType(this.seen)).field;
-			const { field } = verdict(rules.judgeType(obs));
-			if (!rules.sameField(seen, field) || seen.raw !== field.raw) this.refuse("screen_changed", "输入框和截图时不一样");
-			await this.type(action.text, field, obs.app.activity);
+			// old text goes key by key, so that a stop can end it at any key (a field showing its hint reads as empty)
+			for (let i = 0; i < old.length; i++) await phone.press("BACKSPACE");
+			const gone = old && rules.checkApp(await phone.foreground()); // that took a while: still Taobao?
+			if (gone) throw new Halt("blocked", gone.rule, gone.detail);
+			await phone.type(action.text);
 			did = `输入「${action.text}」`;
 		} else {
 			await phone.press("BACK");
 			did = "按了返回";
-			this.tapped = "";
-			if (!this.inSheet) this.origin = "";
 		}
+		rec.act_ms = ms(t);
 		this.actions++;
-		rec.act_ms = ms(t) - rec.check_ms;
-		return did;
-	}
-
-	// Old text goes key by key, and before every key and the text itself the same field must still have the focus. (A field
-	// showing its hint reads as empty.)
-	async type(text, field, activity) {
-		for (let n = 0; field.raw; n++) {
-			if (n >= 40) this.refuse("unknown_target", "输入框里的旧文字删不完");
-			await this.phone.press("BACKSPACE");
-			const obs = await this.readPage();
-			const r = rules.judgeType(obs);
-			if (!r.ok) this.refuse(r.rule, r.detail);
-			if (obs.app.activity !== activity || !rules.sameField(field, r.field) || !field.raw.startsWith(r.field.raw)) this.refuse("screen_changed", "删旧文字时焦点或内容变了");
-			if (r.field.raw === field.raw) this.refuse("unknown_target", "输入框里的旧文字删不掉");
-			field = r.field;
-		}
-		await this.phone.type(text);
+		this.last = null;
+		this.history.push(`${this.steps}. ${did}`);
+		return undefined;
 	}
 
 	async step() {
@@ -217,6 +149,7 @@ class Agent {
 		const t = performance.now();
 		try {
 			const answer = parseCall((await this.look(rec)).calls);
+			this.note = "";
 			if (!answer.ok) {
 				rec.invalid = answer.why;
 				if (++this.bad >= BAD_ANSWERS) throw new Halt("error", "model_invalid", "模型连续给不出可用的动作");
@@ -224,33 +157,29 @@ class Agent {
 				return null;
 			}
 			this.bad = 0;
-			this.note = "";
 			const { action } = answer;
 			rec.screen = action.screen;
-			// what the element list may not show, the model may see
-			const seen = { verify: "verify_seen", login: "login_seen", checkout: "checkout_seen", unknown: "screen_unknown" }[action.screen];
-			if (seen) this.refuse(seen, "模型看到验证、登录、结算页，或认不出这一页");
 			rec.action = action.name;
 			for (const k of ["point", "direction", "text"]) if (action[k]) rec[k] = action[k];
 			if (action.target) rec.target = brief(action.target);
 			if (action.memo) this.memos.push(action.memo);
-			if (action.name === "done" || action.name === "give_up") await this.sameAsSeen();
-			if (action.name === "done" && action.screen !== "normal") this.refuse("done_unclear", "还有弹窗盖着，不能算完成");
+			// what the element list may not show, the model may see
+			if (["verify", "login", "checkout"].includes(action.screen)) throw new Halt("blocked", `${action.screen}_seen`, "模型看到验证、登录或结算页");
 			if (action.name === "done") return { status: "done", detail: action.summary };
 			if (action.name === "give_up") return { status: "gave_up", detail: action.reason };
-			const did = await this.act(action, rec);
-			this.history.push(`${this.steps}. ${did}`);
+			await this.act(action, rec);
 			await this.stop.sleep(this.cfg.timing.settleMs);
 			return null;
 		} catch (e) {
 			if (e instanceof Halt) rec.halt = `${e.status}: ${e.rule}`;
 			throw e;
 		} finally {
-			rec.total_ms = ms(t);
+			rec.total_ms = ms(t); // the whole step, with the wait for the page to settle
 			rec.session = this.sessions;
 			rec.cost_cny = Number(this.budget.run().toFixed(5));
-			this.write("steps.jsonl", rec);
-			const { landing, target, text, ...safe } = rec; // stderr ends up in container logs: no on-screen text there
+			this.timings.push(rec);
+			fs.appendFileSync(path.join(this.cfg.out, "steps.jsonl"), JSON.stringify(rec) + "\n", { mode: 0o600 });
+			const { target, text, ...safe } = rec; // stderr ends up in container logs: no on-screen text there
 			this.log({ event: "step", ...safe });
 		}
 	}
@@ -259,13 +188,19 @@ class Agent {
 		const { cfg, stop, phone } = this;
 		await stop.race(phone.connect());
 		await phone.acquire(cfg.timing);
-		await phone.launch(cfg.app.pkg, cfg.timing.launchWaitMs);
-		await stop.sleep(cfg.timing.settleMs);
-		for (this.bad = 0; ;) {
+		await phone.launch(rules.TAOBAO, cfg.timing.launchWaitMs);
+		await stop.sleep(cfg.timing.splashMs);
+		for (;;) {
 			if (++this.steps > cfg.maxSteps) { this.steps--; stop.trigger("steps", "到步数上限"); stop.check(); }
 			const end = await this.step();
 			if (end) return end;
 		}
+	}
+
+	// medians over the steps that did something on the phone, to compare with other ways of driving it
+	timing() {
+		const list = this.timings.filter((r) => r.act_ms !== undefined);
+		return Object.fromEntries(["frame_ms", "model_ms", "check_ms", "act_ms", "total_ms"].map((k) => [k, median(list.map((r) => r[k]))]));
 	}
 
 	async run() {
@@ -280,8 +215,9 @@ class Agent {
 		this.dropSession();
 		const { released, ms: release_ms, held } = await this.phone.release();
 		this.stop.dispose();
-		const summary = { ...end, released, ...(held ? { not_released_because: `${held} 没有确认执行完，手机由网关在空闲后自动释放` } : {}), release_ms, steps: this.steps, actions: this.actions, sessions: this.sessions, total_ms: ms(t),
-			cost_cny: Number(this.budget.run().toFixed(4)), ledger_cny: Number(this.budget.total().toFixed(4)), memos: this.memos, cart: this.cart };
+		const summary = { ...end, released, ...(held ? { not_released_because: `${held} 没有确认执行完，手机由网关在空闲后自动释放` } : {}), release_ms,
+			steps: this.steps, actions: this.actions, refusals: this.refusals, median: this.timing(), sessions: this.sessions, total_ms: ms(t),
+			cost_cny: Number(this.budget.run().toFixed(4)), ledger_cny: Number(this.budget.total().toFixed(4)), memos: this.memos };
 		fs.writeFileSync(path.join(this.cfg.out, "summary.json"), JSON.stringify(summary, null, 1) + "\n", { mode: 0o600 });
 		return summary;
 	}
