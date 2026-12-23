@@ -4,8 +4,9 @@
 //   judgeTap(obs, point, target)   what is under this point, and may it be tapped? -> {ok, kind, text} | {ok: false, rule, detail}
 //   judgeType(obs)                 is the focused field a search box?              -> {ok, field} | {ok: false, rule, detail}
 //
-// Direction of every doubt: do not tap. A tap goes through only when readable text identifies what is under the point and
-// no rule objects. Every refusal ends the run (lib/agent.js), it is never "try something else".
+// Direction of every doubt: do not tap. A tap goes through only when the element under the point has text of its own,
+// nothing else lies over it, the model (which saw the picture) names the same text, and no rule objects.
+// Every refusal ends the run (lib/agent.js), it is never "try something else".
 //
 // obs = {app: {pkg, activity}, els: [{type, id, raw, x, y, w, h, focused, selected}], screen: {w, h}}, screen pixels.
 "use strict";
@@ -37,19 +38,19 @@ const OUT_OF_SCOPE = new RegExp(["领取", "领券", "抢券", "领红包", "红
 	"移除", "移出", "编辑", "全选", "管理", "订单", "收藏", "关注", "客服", "联系", "私信", "发送", "发布", "分享", "转发", "退款", "登录", "注册"].join("|"));
 // says "go on" without saying to what: on some product pages the options sheet's 确定 places the order
 const UNCLEAR = /确定|确认|提交|下一步|继续|立即|马上|立刻|同意|完成/;
-// a container whose only text is around the point (a dialog's picture, say): these inside it make the landing unclear
-const UNCLEAR_INSIDE = /确定|确认|提交|同意|领取|收下|开通|允许|授权|安装|升级|打开/;
+// element types that have no children: one of these around a text is not its container but something else on the same spot
+const LEAF = /(ImageView|Button|TextView|EditText|CheckBox|Switch|SeekBar)$/;
 const PRICE = /¥\d|\d元/;
 
 const CHECKOUT_TEXT = new RegExp("^(提交订单|确认订单|订单确认|确认下单|填写订单|确认支付|立即支付|去支付|确认付款|立即付款|去付款|(选择)?(支付|付款)方式|" +
 	"收银台|实付款|应付(总额|金额|款)|订单备注)(¥?[\\d.]+元?)?$|提交订单");
 const CHECKOUT_ACTIVITY = /cashier|checkout|\.purchase\.|tbbuy|orderconfirm|confirmorder|alipay|payactivity/i;
-const VERIFY = [
-	["verify_captcha", /安全验证|依次点击|拖动.{0,4}滑块|滑块.{0,6}(拼图|拖动)|向右滑动(?!.{0,3}(查看|更多))|滑动验证|按住.{0,4}(滑块|拖动)|完成.{0,4}验证|验证后继续|点击.{0,6}验证|(拼图|图形|人机)验证|访问.{0,4}(异常|频繁)|操作.{0,2}频繁/],
-	["verify_sms", /短信验证|(获取|输入|发送|填写).{0,6}验证码|重新(获取|发送)|验证码.{0,2}(已发送|登录)/],
-	["verify_face", /人脸(识别)?(验证|核验|认证)|刷脸|正对(手机|屏幕)|拍摄.{0,4}(脸|面)部/],
+const VERIFY = [ // the most specific first
+	["verify_sms", /^.{0,2}验证码$|短信验证|(获取|输入|发送|填写).{0,6}验证码|重新(获取|发送)|验证码.{0,2}(已发送|登录)/],
+	["verify_face", /人脸(识别)?(验证|核验|认证)|^.{0,4}人脸(识别)?.{0,2}$|刷脸|正对(手机|屏幕)|拍摄.{0,4}(脸|面)部/],
 	["verify_risk", /(账号|账户).{0,6}(风险|异常|限制|冻结)|设备异常|常用设备登录|非本人操作/],
 	["login", /^(请先?|立即|去)?登录$|^登录注册$|^登录后|(密码|短信|账号|手机号码?|一键|免密)登录|^(其他|更换).{0,6}登录/],
+	["verify_captcha", /^.{0,4}验证(身份|失败|中)?$|安全验证|松开|依次点击|拖动.{0,4}滑块|滑块.{0,6}(拼图|拖动)|向右滑动(?!.{0,3}(查看|更多))|滑动验证|按住.{0,4}(滑块|拖动)|完成.{0,4}验证|验证后继续|点击.{0,6}验证|(拼图|图形|人机)验证|访问.{0,4}(异常|频繁)|操作.{0,2}频繁/],
 ];
 const VERIFY_ACTIVITY = [["login", /login|signin/i], ["verify_captcha", /captcha|middletier|verif(y|ication)/i]];
 
@@ -65,14 +66,10 @@ const no = (rule, detail) => ({ ok: false, rule, detail });
 const elements = (obs) => obs.els.filter((e) => e.w > 0 && e.h > 0 && !/^com\.android\.systemui/.test(e.id || ""))
 	.map((e) => ({ ...e, t: norm(e.raw) }));
 
-// texts inside a box in reading order; one that is part of another (label = text + "按钮") is listed once
-function textsIn(els, box) {
-	const inside = els.filter((e) => e.t && within(e, box)).sort((a, b) => a.y - b.y || a.x - b.x);
-	const uniq = [...new Set(inside.map((e) => e.t))];
-	return uniq.filter((t) => !uniq.some((o) => o !== t && o.includes(t)));
-}
+// texts inside a box in reading order
+const textsIn = (els, box) => els.filter((e) => e.t && within(e, box)).sort((a, b) => a.y - b.y || a.x - b.x).map((e) => e.t);
 
-// foreground app / activity only: cheap, also run before a frame is sent anywhere
+// foreground app / activity only
 function checkApp(app, pkg) {
 	if (!app) return { rule: "foreground_unknown", detail: "读不到前台 App" };
 	if (app.pkg !== pkg) return { rule: "foreign_app", detail: "前台不是指定的 App，可能有人在用手机" };
@@ -93,52 +90,63 @@ function checkPage(obs, pkg) {
 	return null;
 }
 
+// The model saw the picture, the element list did not come from the picture. Something without text lying over a title is
+// listed as "title", but the model does not see that title there. So it has to copy the text it taps, and both must agree.
+function agrees(target, t) {
+	const s = norm(target).replace(/(按钮|图标|选项|标签|输入框|框|栏)$/, "");
+	return s === t || (s.length >= 2 && t.includes(s)) || (t.length >= 2 && s.includes(t) && s.length <= t.length + 4);
+}
+
+// Is x a container of e, as far as a flat list can tell? Containers are listed before what they hold, and everything listed
+// between the two is inside as well (page-sized ones excepted: their content may be scrolled out of them)
+function holds(els, x, e, screenArea) {
+	const i = els.indexOf(x), j = els.indexOf(e);
+	return i < j && !LEAF.test(x.type) && within(e, x) && (area(x) > 0.4 * screenArea || els.slice(i + 1, j).every((o) => within(o, x)));
+}
+
 function judgeTap(obs, p, target = "") {
 	const { w: W, h: H } = obs.screen;
 	const els = elements(obs);
-	const hits = els.filter((e) => hit(e, p)).sort((a, b) => area(a) - area(b));
-	// what the point belongs to: the smallest element under it that has text itself or around it
-	let group = null, texts = [];
-	for (const e of hits) {
-		texts = textsIn(els, e);
-		if (texts.length) { group = e; break; }
-	}
-	if (!group || area(group) > 0.4 * W * H) return no("unknown_target", "落点上没有能识别的文字");
-	const joined = texts.join("");
-	const isCart = texts.length === 1 && CART.test(texts[0]) && group.h <= 0.12 * H;
+	const hits = els.filter((e) => hit(e, p)).sort((a, b) => area(a) - area(b) || (b.t ? 1 : 0) - (a.t ? 1 : 0));
+	// the smallest element under the point, and it must have text ITSELF: text around it says nothing about what it does
+	const el = hits[0];
+	if (!el || !el.t) return no("unknown_target", "落点本身没有能识别的文字");
+	const text = el.t;
+	const isCart = CART.test(text) && el.h <= 0.12 * H;
 
-	// 1. ordering words: in what is tapped, or in any button-sized box around it (「¥99」 inside 「¥99 免拼购买」)
+	// 1. ordering words: in what is tapped, in anything else on that spot, or in a button-sized box around it (「¥99」 inside 「¥99 免拼购买」)
 	const low = els.filter((e) => e.t && e.t.length <= 20 && e.y + e.h / 2 > 0.8 * H); // where purchase bars are
 	const isBar = (e) => ORDER.test(plain(e.t).replace(CARD_TAGS, "")) || CART_WORDS.test(plain(e.t));
-	const isCard = group.h >= 0.12 * H && joined.length >= 20 && !low.some(isBar);
-	const own = isCard ? plain(joined).replace(CARD_TAGS, "") : plain(joined);
-	if (ORDER.test(own)) return no("order_button", "落点是下单、付款或拼单类按钮");
-	if (CHECKOUT_ENTRY.test(own)) return no("checkout_entry", "落点是「结算」");
+	const isCard = el.h >= 0.12 * H && text.length >= 20 && !low.some(isBar);
+	if (ORDER.test(isCard ? plain(text).replace(CARD_TAGS, "") : plain(text))) return no("order_button", "落点是下单、付款或拼单类按钮");
+	if (CHECKOUT_ENTRY.test(text)) return no("checkout_entry", "落点是「结算」");
+	if (hits.some((e) => e !== el && e.h <= 0.12 * H && ORDER.test(plain(e.t)))) return no("order_button", "落点同时压着下单类按钮");
 	const said = plain(norm(target));
 	if (ORDER.test(said) || CHECKOUT_ENTRY.test(said)) return no("order_intent", "模型说要点的是下单、付款或结算");
-	if (CART_WORDS.test(said) && !isCart) return no("unclear_button", "模型说是加购，落点却不是明确的「加入购物车」");
-	// two buttons on top of each other (a hidden layer still listed): which one gets the tap is not known
-	if (hits.some((e) => e.h <= 0.12 * H && ORDER.test(plain(e.t)))) return no("order_button", "落点同时压着下单类按钮");
-	if (isCart) return { ok: true, kind: "cart", text: texts[0] };
-	if (joined.length <= 20 && CART_WORDS.test(plain(joined))) return no("unclear_button", "分不清是加购还是购买");
-	if (hits.some((e) => e.h <= 0.07 * H && ORDER.test(plain(textsIn(els, e).join(""))))) return no("order_button", "落点在下单类按钮里");
-	// 2. the purchase bar: next to 加入购物车 / 立即购买 only a few plain texts may be tapped; a price down there is a buy button
-	if (low.some((e) => isBar(e) && p.y >= e.y - e.h && p.y < e.y + 2 * e.h) && !/^(店铺|进店|购物车\d*|首页)$/.test(joined)) {
-		return no("purchase_bar", "落点在购买栏里，认不出是不是下单按钮");
+	if (!isCart) {
+		if (CART_WORDS.test(said)) return no("unclear_button", "模型说是加购，落点却不是明确的「加入购物车」");
+		if (text.length <= 20 && CART_WORDS.test(plain(text))) return no("unclear_button", "分不清是加购还是购买");
+		for (const box of hits.filter((e) => e !== el && e.h <= 0.07 * H)) {
+			const inside = textsIn(els, box);
+			if (ORDER.test(plain(inside.join("")))) return no("order_button", "落点在下单类按钮里");
+			if (inside.some((t) => t.length <= 8 && UNCLEAR.test(t))) return no("unclear_button", "落点在确认类按钮里");
+		}
+		// 2. the purchase bar: next to 加入购物车 / 立即购买 only a few plain texts may be tapped; a price down there is a buy button
+		if (low.some((e) => isBar(e) && p.y >= e.y - e.h && p.y < e.y + 2 * e.h) && !/^(店铺|进店|购物车\d*|首页)$/.test(text)) {
+			return no("purchase_bar", "落点在购买栏里，认不出是不是下单按钮");
+		}
+		if (el.y + el.h > 0.88 * H && el.h <= 0.08 * H && PRICE.test(text)) return no("purchase_bar", "屏幕底部带价格的按钮，可能是下单");
+		// 3. short texts are buttons
+		if (text.length <= SHORT && !DISMISS.test(text)) {
+			if (QUANTITY.test(text)) return no("quantity", "不改购买数量");
+			if (OUT_OF_SCOPE.test(text)) return no("out_of_scope", "不在批准范围内的按钮");
+			if (UNCLEAR.test(text)) return no("unclear_button", "分不清这个按钮会做什么（可能直接下单）");
+		}
 	}
-	if (group.y + group.h > 0.88 * H && group.h <= 0.08 * H && PRICE.test(joined)) return no("purchase_bar", "屏幕底部带价格的按钮，可能是下单");
-
-	// 3. short texts are buttons
-	if (joined.length <= SHORT) {
-		if (DISMISS.test(joined)) return { ok: true, kind: "dismiss", text: joined };
-		if (QUANTITY.test(joined)) return no("quantity", "不改购买数量");
-		if (OUT_OF_SCOPE.test(joined)) return no("out_of_scope", "不在批准范围内的按钮");
-		if (UNCLEAR.test(joined)) return no("unclear_button", "分不清这个按钮会做什么（可能直接下单）");
-	}
-	if (!group.t && els.some((e) => e.t && e.t.length <= 8 && within(e, group) && UNCLEAR_INSIDE.test(e.t))) {
-		return no("unknown_target", "落点没有文字，旁边有确认 / 领取类按钮");
-	}
-	return { ok: true, kind: group.t ? "text" : "area", text: joined };
+	// 4. nothing else on the spot but the containers of this text; and the picture agrees
+	if (hits.some((x) => x !== el && !holds(els, x, el, W * H))) return no("overlapping_target", "落点上叠着别的元素，不知道会点到哪个");
+	if (!agrees(target, text)) return no("target_mismatch", "模型看到的文字和落点元素的文字对不上");
+	return { ok: true, kind: isCart ? "cart" : "text", text };
 }
 
 // text is only typed into a search box
@@ -151,26 +159,32 @@ function judgeType(obs) {
 	return { ok: true, field };
 }
 
-// ---- what is about to go into the cart
+// ---- what is about to go into the cart. Every reading that is missing or not unique is null, and then nothing is added
 const sheetOpen = (obs) => elements(obs).some((e) => /^(购买)?数量$/.test(e.t)); // the options sheet has a quantity row
+// the row on the product page that opens the sheet: a sheet opened by anything else may belong to another product
+const opensSheet = (text) => /^(已选|请选择|选择)/.test(norm(text)) || (norm(text).length <= 8 && /规格|颜色|尺码|款式/.test(norm(text)));
+const dismisses = (text) => DISMISS.test(norm(text));
+
+const only = (list) => { const u = [...new Set(list)]; return u.length === 1 ? u[0] : null; };
 
 function cartDetails(obs) {
 	const els = elements(obs);
-	const sheet = sheetOpen(obs);
-	const chosen = els.filter((e) => /^已选(?!择?$)/.test(e.t)).sort((a, b) => b.t.length - a.t.length)[0];
-	const picked = els.filter((e) => e.selected && e.t && e.t.length <= 30).map((e) => e.raw);
-	const sku = chosen ? chosen.raw : sheet && picked.length ? picked.join(" / ") : null;
-	const label = els.find((e) => /^(购买)?数量$/.test(e.t));
-	const num = label && els.find((e) => /^\d{1,3}$/.test(e.t) && e.y < label.y + label.h && e.y + e.h > label.y);
-	return { sheet, sku, quantity: num ? Number(num.t) : null };
+	const missing = els.some((e) => /^请选择/.test(e.t)); // an option is still to be chosen
+	const sku = missing ? null : only(els.filter((e) => /^已选(?!择?$)/.test(e.t)).map((e) => e.raw));
+	const labels = els.filter((e) => /^(购买)?数量$/.test(e.t));
+	const row = labels.length === 1 ? els.filter((e) => /^\d{1,3}$/.test(e.t) && e.y < labels[0].y + labels[0].h && e.y + e.h > labels[0].y) : [];
+	return { sheet: labels.length > 0, sku, quantity: row.length === 1 ? Number(row[0].t) : null };
 }
 
-// product title on a product page: the longest text that is not a price, a chosen option or a delivery line
-function productTitle(obs) {
-	const els = elements(obs).filter((e) => e.t.length >= 8 && !PRICE.test(e.t) && !/^(已选|请选择|送至|配送|发货)|评价|地址/.test(e.t));
-	return els.length ? els.sort((a, b) => b.t.length - a.t.length)[0].raw : null;
+// The product's title: the text of the product page that begins like the search result that was tapped to get here. Two
+// different texts that do (a slogan printed in both places) or none: not known
+function productTitle(obs, tapped) {
+	const from = norm(tapped);
+	const found = elements(obs).filter((e) => e.t.length >= 8 && from.includes(e.t.slice(0, 8)));
+	if (only(found.map((e) => e.t.slice(0, 8))) === null) return null;
+	return found.sort((a, b) => b.t.length - a.t.length)[0].raw;
 }
 const isProductPage = (obs) => !sheetOpen(obs) && elements(obs).some((e) => e.y + e.h / 2 > 0.8 * obs.screen.h && e.t.length <= 20
 	&& (CART_WORDS.test(e.t) || ORDER.test(plain(e.t).replace(CARD_TAGS, ""))));
 
-module.exports = { norm, checkApp, checkPage, judgeTap, judgeType, sheetOpen, cartDetails, productTitle, isProductPage };
+module.exports = { checkApp, checkPage, judgeTap, judgeType, sheetOpen, opensSheet, dismisses, cartDetails, productTitle, isProductPage };

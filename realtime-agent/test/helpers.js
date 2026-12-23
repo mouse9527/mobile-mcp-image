@@ -28,7 +28,7 @@ function jpeg(w = 532, h = 1184, bytes = 3000) {
 class FakePhone {
 	constructor() { this.reset({}); }
 
-	// screens: {name: {els, pkg?, activity?}}; hooks: before(name, args) runs ahead of every tool, may throw
+	// screens: {name: {els, pkg?, activity?}}; hooks: before(name, args) runs ahead of every tool, may throw or take its time
 	reset({ screens = {}, start = "home", prefix = "", before = () => {}, image = () => jpeg() }) {
 		Object.assign(this, { screens, at: start, prefix, before, image, log: [], launched: false, typed: [] });
 	}
@@ -37,9 +37,9 @@ class FakePhone {
 	count(name) { return this.log.filter((l) => l.name === name).length; }
 	get touches() { return this.log.filter((l) => /click|swipe|type_keys|press_button/.test(l.name)); }
 
-	tool(name, args) {
+	async tool(name, args) {
 		this.log.push({ name, args });
-		this.before(name, args);
+		await this.before(name, args);
 		const s = this.screen;
 		switch (name) {
 			case "mobile_list_available_devices": return JSON.stringify({ devices: [{ id: "dev1", platform: "android", state: "online" }] });
@@ -61,16 +61,16 @@ class FakePhone {
 		}
 	}
 
-	call(name, args) {
+	async call(name, args) {
 		if (name === "mobile_take_screenshot") {
 			this.log.push({ name, args });
-			this.before(name, args);
+			await this.before(name, args);
 			return [{ type: "text", text: "Screenshot is 532x1184." }, { type: "image", data: this.image(args), mimeType: "image/jpeg" }];
 		}
-		if (name !== "mobile_batch_commands") return [{ type: "text", text: this.tool(name, args) }];
+		if (name !== "mobile_batch_commands") return [{ type: "text", text: await this.tool(name, args) }];
 		const out = [];
 		for (const [i, s] of args.steps.entries()) {
-			try { out.push(`Step ${i + 1} (${s.name}): ${this.tool(s.name, s.arguments)}`); } catch (e) {
+			try { out.push(`Step ${i + 1} (${s.name}): ${await this.tool(s.name, s.arguments)}`); } catch (e) {
 				out.push(`Step ${i + 1} (${s.name}) failed: ${e.message}`);
 				break;
 			}
@@ -80,7 +80,7 @@ class FakePhone {
 
 	async serve() {
 		const names = ["mobile_list_available_devices", "mobile_get_screen_size", "mobile_get_foreground_app", "mobile_launch_app", "mobile_take_screenshot",
-			"mobile_batch_commands", "mobile_open_url"];
+			"mobile_batch_commands", "mobile_open_url", "mobile_click_on_screen_at_coordinates", "mobile_swipe_on_screen", "mobile_type_keys", "mobile_press_button"];
 		this.srv = http.createServer((req, res) => {
 			let body = "";
 			req.on("data", (c) => (body += c));
@@ -124,7 +124,7 @@ const USAGE = { input_tokens: 1000, output_tokens: 30, total_tokens: 1030, input
 
 // script: one entry per response.create, in order over all sessions:
 //   {name, args} a call | {raw} a call with these literal arguments | {text} no call | {drop} close the socket | {hang} never answer
-//   | {error} an error event | a function(model) returning one of these. usage: overrides USAGE; usage: null = none reported
+//   | {error} an error event | with {delta} that much streamed first | a function(model) returning one of these. usage: overrides USAGE; usage: null = none reported
 // After the last entry: give_up.
 class FakeModel {
 	constructor() { this.reset([]); }
@@ -169,6 +169,7 @@ class FakeModel {
 		if (a.drop) return sock.destroy();
 		if (a.hang) return undefined;
 		if (a.error) return send({ type: "error", error: { message: a.error } });
+		if (a.delta) send({ type: "response.text.delta", delta: a.delta });
 		if (a.text) send({ type: "response.text.done", text: a.text });
 		else send({ type: "response.function_call_arguments.done", name: a.name, arguments: a.raw === undefined ? JSON.stringify(a.args || {}) : a.raw });
 		return send({ type: "response.done", response: { status: a.status || "completed", usage: a.usage === undefined ? USAGE : a.usage } });
@@ -207,7 +208,7 @@ async function setup() {
 		return { app: { pkg: TAOBAO, name: "淘宝" }, goal: "搜索纸巾，读出前三个价格", allowCart: false, maxCart: 1, maxSteps: 40, maxMs: 20000, maxCny: 27,
 			ledger: path.join(out, "ledger.jsonl"), out, stopFile: path.join(out, "STOP"), holder: "agent-under-test", phone: { url, key: "", maxImageB64: 226000 },
 			model: { url: h.modelUrl, key: "test-key", model: "openai/qwen3.8-omni-flash-realtime" }, turnsPerSession: 20,
-			timing: { settleMs: 0, frameGapMs: 0, modelTimeoutMs: 3000, backoffMs: [10, 10, 10], phoneTimeoutMs: 5000, queueRetryMs: 50, queueMaxMs: 0, launchWaitMs: 1000, stopPollMs: 20, ...timing },
+			timing: { settleMs: 0, frameGapMs: 0, modelTimeoutMs: 3000, backoffMs: [10, 10, 10], phoneTimeoutMs: 5000, heldTimeoutMs: 5000, graceMs: 200, queueRetryMs: 50, queueMaxMs: 0, launchWaitMs: 1000, stopPollMs: 20, ...timing },
 			...rest };
 	};
 	// runs one scenario and checks what must hold after EVERY run: phone released, nothing pictorial on disk, no key in the files
@@ -233,6 +234,6 @@ async function setup() {
 	return h;
 }
 
-const tap = (e, target = "目标") => ({ name: "tap", args: { point: center(e), target } });
+const tap = (e, target = e.text || e.label) => ({ name: "tap", args: { point: center(e), target } });
 
 module.exports = { setup, el, box, center, tap, jpeg, W, H, TAOBAO, USAGE };

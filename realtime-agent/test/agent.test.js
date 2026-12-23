@@ -19,17 +19,17 @@ const tabs = [el("首页", 40, 2560, 150, 80), el("购物车", 640, 2560, 150, 8
 const input = { ...el("搜索你想要的", 100, 100, 800, 90), type: "android.widget.EditText", identifier: "app:id/searchEdit", focused: true };
 const go = { box: el("搜索框", 100, 100, 800, 90, { go: "search" }), search: el("搜索", 950, 100, 200, 90, { go: "results" }),
 	card: { ...box(20, 900, 570, 900), label: "某品牌抽纸整箱家庭装 29.9元 3000+人付款", go: "product" },
-	title: el("某品牌抽纸整箱家庭装 24 包", 40, 1500, 1100, 80), cart: el("加入购物车", 400, 2520, 350, 90, { go: "sheet" }), buy: el("立即购买", 780, 2520, 350, 90, { go: "checkout" }),
-	white: el("白色", 60, 1300, 200, 80, { selected: true }), sheetCart: el("加入购物车", 100, 2520, 500, 90, { go: "product" }), ok: el("确定", 100, 2520, 1000, 90, { go: "checkout" }),
+	title: el("某品牌抽纸整箱家庭装 24 包", 40, 1500, 1100, 80), spec: el("选择规格", 60, 1700, 400, 70, { go: "sheet" }), cart: el("加入购物车", 400, 2520, 350, 90, { go: "sheet" }), buy: el("立即购买", 780, 2520, 350, 90, { go: "checkout" }),
+	white: el("白色", 60, 1300, 200, 80, { selected: true }), chosen: el("已选：白色", 60, 1000, 400, 60), sheetCart: el("加入购物车", 100, 2520, 500, 90, { go: "product" }), ok: el("确定", 100, 2520, 1000, 90, { go: "checkout" }),
 	settle: el("去结算", 850, 2400, 300, 90, { go: "checkout" }) };
 const qty = [el("数量", 40, 1800, 100, 60), el("1", 900, 1800, 60, 60), el("+", 1000, 1800, 60, 60)];
 const screens = () => ({
 	home: { els: [page, go.box, el("推荐", 40, 300, 150, 60), ...tabs] },
 	search: { els: [page, input, go.search, el("历史搜索", 40, 300, 200, 60)] },
 	results: { els: [page, el("综合", 40, 300, 150, 60), el("销量", 240, 300, 150, 60), go.card] },
-	product: { els: [page, el("¥29.9", 40, 1400, 200, 70), go.title, el("店铺", 40, 2520, 100, 90), go.cart, go.buy] },
-	sheet: { els: [page, el("颜色分类", 40, 1200, 200, 60), go.white, ...qty, go.sheetCart] },
-	oksheet: { els: [page, el("颜色分类", 40, 1200, 200, 60), go.white, ...qty, go.ok] },
+	product: { els: [page, el("¥29.9", 40, 1400, 200, 70), go.title, go.spec, el("店铺", 40, 2520, 100, 90), go.cart, go.buy] },
+	sheet: { els: [page, go.chosen, el("颜色分类", 40, 1200, 200, 60), go.white, ...qty, go.sheetCart] },
+	oksheet: { els: [page, go.chosen, el("颜色分类", 40, 1200, 200, 60), go.white, ...qty, go.ok] },
 	cart: { els: [page, el("全部商品", 40, 200, 200, 60), el("某店铺的商品", 40, 400, 400, 60), go.settle] },
 	checkout: { els: [page, el("确认订单", 400, 100, 300, 80), el("某商品", 40, 500, 300, 60), el("提交订单", 800, 2520, 350, 100, { go: "paid" })] },
 	paid: { els: [page, el("付好了", 40, 100, 300, 60)] },
@@ -38,7 +38,9 @@ const world = (over = {}) => ({ screens: screens(), ...over });
 const type = { name: "type_text", args: { text: "抽纸" } };
 const swipe = { name: "swipe", args: { direction: "up" } };
 const done = { name: "done", args: { summary: "三个价格：29.9、35、42" } };
-const toProduct = [tap(go.box, "搜索框"), type, tap(go.search, "搜索"), tap(go.card, "第一个商品")];
+const toProduct = [tap(go.box), type, tap(go.search), tap(go.card, "某品牌抽纸整箱家")];
+const toSheet = [tap(go.card, "某品牌抽纸整箱家"), tap(go.spec)]; // from the results
+const sleep = (t) => new Promise((r) => setTimeout(r, t));
 
 const always = (r) => {
 	assert.equal(r.released, true, "released");
@@ -60,8 +62,8 @@ test("search and read prices, to the end", async () => {
 	assert.deepEqual([r.status, r.detail, r.steps, r.actions, r.memos], ["done", "三个价格：29.9、35、42", 5, 4, ["第一个 29.9"]]);
 	assert.deepEqual(h.phone.typed, ["抽纸"]);
 	assert.equal(h.phone.log.filter((l) => (l.args || {}).button === "BACKSPACE").length, 6, "old text in the box is erased");
-	assert.deepEqual(h.phone.log.find((l) => /swipe/.test(l.name)).args, { direction: "up", x: 600, y: 1869, distance: 1068 });
-	for (const s of r.stepsLog.slice(0, 4)) for (const k of ["frame_ms", "model_ms", "check_ms", "act_ms", "total_ms", "cost_cny"]) assert.equal(typeof s[k], "number", k);
+	assert.deepEqual(h.phone.log.find((l) => /swipe/.test(l.name)).args, { device: "dev1", direction: "up", x: 600, y: 1869, distance: 1068 });
+	for (const s of r.stepsLog.slice(0, 4)) for (const k of ["frame_ms", "page_ms", "model_ms", "check_ms", "act_ms", "total_ms", "cost_cny"]) assert.equal(typeof s[k], "number", k);
 	assert.ok(Math.abs(r.cost_cny - 5 * costOf(USAGE)) < 1e-3);
 	assert.deepEqual(r.files.sort(), ["ledger.jsonl", "steps.jsonl", "summary.json"]);
 	assert.equal(JSON.stringify(r.logs).includes("抽纸"), false, "no on-screen text in the log stream");
@@ -111,50 +113,78 @@ test("unusable answers are not executed; three in a row end the run", async () =
 // ---- 3: refusals
 test("立即购买 is not tapped", async () => refused(await h.run(world(), [...toProduct, tap(go.buy, "按钮")]), "order_button", 4 + 6));
 
-test("adding to the cart is off by default", async () => refused(await h.run(world(), [...toProduct, tap(go.cart, "加入购物车")]), "cart_not_allowed", 4 + 6));
+test("adding to the cart is off by default", async () => refused(await h.run(world({ start: "results" }), [...toSheet, tap(go.sheetCart)]), "cart_not_allowed", 2));
 
 test("with --allow-cart: product, options and quantity are recorded, then the limit holds", async () => {
-	const r = await h.run(world(), [...toProduct, tap(go.cart, "加入购物车"), tap(go.white, "白色"), tap(go.sheetCart, "加入购物车"), tap(go.cart, "加入购物车")], { allowCart: true });
-	refused(r, "cart_limit", 7 + 6);
+	const r = await h.run(world(), [...toProduct, tap(go.spec), tap(go.white), tap(go.sheetCart), tap(go.spec), tap(go.sheetCart)], { allowCart: true });
+	refused(r, "cart_limit", 4 + 6 + 4);
 	assert.equal(r.cart.length, 1);
-	const { product, sku, quantity, quantity_shown, outcome } = r.cart[0];
-	assert.deepEqual({ product, sku, quantity, quantity_shown, outcome }, { product: "某品牌抽纸整箱家庭装 24 包", sku: "白色", quantity: 1, quantity_shown: true, outcome: "maybe_added" });
-	assert.deepEqual(r.cartLog.map((c) => c.outcome), ["tapping", "options_opened", "tapping", "maybe_added"]);
+	const { product, sku, quantity } = r.cart[0];
+	assert.deepEqual({ product, sku, quantity }, { product: "某品牌抽纸整箱家庭装 24 包", sku: "已选：白色", quantity: 1 });
+	assert.deepEqual(r.cartLog, r.cart);
 });
 
-test("a cart tap right before a stop is still recorded", async () => {
-	const r = await h.run(world({ start: "product" }), [tap(go.cart, "加入购物车"), tap(go.sheetCart, "加入购物车")], { allowCart: true, maxSteps: 2 });
+test("加入购物车 on the product page itself is refused: options and quantity cannot be read there", async () => {
+	refused(await h.run(world(), [...toProduct, tap(go.cart)], { allowCart: true }), "cart_unrecordable", 4 + 6);
+});
+
+test("a cart tap that a stop overtakes is still recorded", async () => {
+	const r = await h.run(world({ start: "results", before: (n) => { if (n === "mobile_click_on_screen_at_coordinates" && h.phone.touches.length === 3) h.model.agent.stop.trigger("manual", "test"); } }),
+		[...toSheet, tap(go.sheetCart)], { allowCart: true }, (agent) => { h.model.agent = agent; });
 	always(r);
-	assert.deepEqual([r.status, r.rule, r.cart.length, r.cartLog.at(-1).outcome], ["stopped", "steps", 1, "maybe_added"]);
+	assert.deepEqual([r.status, r.cart.length, r.cartLog.length], ["stopped", 1, 1]);
 });
 
-test("nothing goes into the cart that cannot be recorded, or in another quantity", async () => {
-	const noSku = world({ start: "product" });
-	noSku.screens.sheet.els = noSku.screens.sheet.els.map((e) => (e === go.white ? { ...e, selected: false } : e));
-	refused(await h.run(noSku, [tap(go.cart), tap(go.sheetCart)], { allowCart: true }), "cart_unrecordable", 1);
-	const two = world({ start: "product" });
-	two.screens.sheet.els = two.screens.sheet.els.map((e) => (e.text === "1" ? { ...e, text: "2" } : e));
-	refused(await h.run(two, [tap(go.cart), tap(go.sheetCart)], { allowCart: true }), "quantity", 1);
-	refused(await h.run(world({ start: "sheet" }), [tap(go.sheetCart)], { allowCart: true }), "cart_unrecordable", 0);
+test("nothing goes into the cart when product, options or quantity are not certain", async () => {
+	const variant = (screen, change) => { const w = world({ start: "results" }); w.screens[screen].els = change(w.screens[screen].els); return w; };
+	const all = async (w, script, rule, touches) => {
+		const r = await h.run(w, script, { allowCart: true });
+		refused(r, rule, touches);
+		assert.deepEqual([r.cart, r.cartLog], [[], []]);
+	};
+	const add = [...toSheet, tap(go.sheetCart)];
+	await all(variant("sheet", (els) => els.filter((e) => e !== go.chosen)), add, "cart_unrecordable", 2);
+	await all(variant("sheet", (els) => els.filter((e) => e.text !== "1")), add, "cart_unrecordable", 2);
+	await all(variant("sheet", (els) => els.map((e) => (e.text === "1" ? { ...e, text: "2" } : e))), add, "quantity", 2);
+	// the longest text of the page is a slogan, the title cannot be read: the slogan is not taken for the product
+	await all(variant("product", (els) => els.map((e) => (e === go.title ? { ...e, text: "全场满减叠加补贴退货包运费假一赔十放心购" } : e))), add, "cart_unrecordable", 2);
+	// opened from somewhere else than the product's own options row
+	const other = el("猜你喜欢的搭配", 60, 1900, 500, 70, { go: "sheet" });
+	await all(variant("product", (els) => [...els, other]), [toSheet[0], tap(other), tap(go.sheetCart)], "cart_unrecordable", 2);
+	await all(world({ start: "sheet" }), [tap(go.sheetCart)], "cart_unrecordable", 0);
+});
+
+test("another product opened from the product page is not recorded under the first one's name", async () => {
+	const w = world({ start: "results" });
+	const second = el("另一个牌子的卷纸十二卷", 40, 2000, 800, 80, { go: "product2" });
+	w.screens.product.els = [...w.screens.product.els, second];
+	w.screens.product2 = { els: w.screens.product.els.map((e) => (e === go.title ? el("另一个牌子的卷纸十二卷 家庭装", 40, 1500, 1100, 80) : e)).filter((e) => e !== second).concat(el("某品牌抽纸整箱家庭装 24 包", 40, 2100, 800, 80)) };
+	const r = await h.run(w, [toSheet[0], tap(second), tap(go.spec), tap(go.sheetCart), done], { allowCart: true });
+	always(r);
+	assert.deepEqual([r.status, r.cart.map((c) => c.product)], ["done", ["另一个牌子的卷纸十二卷 家庭装"]]);
 });
 
 test("the options sheet's 确定 may order: not tapped, even with --allow-cart", async () => {
-	const w = world({ start: "product" });
-	w.screens.product.els = w.screens.product.els.map((e) => (e === go.cart ? { ...e, go: "oksheet" } : e));
-	refused(await h.run(w, [tap(go.cart), tap(go.ok, "确定")], { allowCart: true }), "unclear_button", 1);
+	const w = world({ start: "results" });
+	w.screens.product.els = w.screens.product.els.map((e) => (e === go.spec ? { ...e, go: "oksheet" } : e));
+	refused(await h.run(w, [...toSheet, tap(go.ok)], { allowCart: true }), "unclear_button", 2);
 });
 
 test("去结算 is not tapped", async () => refused(await h.run(world({ start: "cart" }), [tap(go.settle, "按钮")]), "checkout_entry", 0));
 
-test("on a checkout page every action is refused, back included", async () => {
-	for (const a of [{ name: "back", args: {} }, swipe, { name: "tap", args: { point: [500, 200], target: "标题" } }]) {
-		refused(await h.run(world({ start: "checkout" }), [a]), "checkout_page", 0);
+test("a checkout page: the picture is not sent, nothing is touched", async () => {
+	for (const activity of ["com.example.MainActivity", "com.example.purchase.TBBuyActivity"]) {
+		const w = world({ start: "checkout" });
+		w.screens.checkout.activity = activity;
+		refused(await h.run(w, [swipe]), "checkout_page", 0);
+		assert.equal(h.model.asked, 0);
 	}
-	const known = world({ start: "checkout" });
-	known.screens.checkout.activity = "com.example.purchase.TBBuyActivity";
-	const r = await h.run(known, [swipe]);
-	refused(r, "checkout_page", 0);
-	assert.equal(h.model.asked, 0, "the page was not even sent to the model");
+});
+
+test("a checkout page that comes up while the model is thinking: every action is refused, back and done included", async () => {
+	for (const a of [{ name: "back", args: {} }, swipe, done, { name: "tap", args: { point: [500, 200], target: "某商品" } }]) {
+		refused(await h.run(world(), [() => { h.phone.at = "checkout"; return a; }]), "checkout_page", 0);
+	}
 });
 
 test("a point without readable text is not tapped", async () => {
@@ -176,6 +206,7 @@ test("another app in front: stop. Its screen is not sent to the model and not to
 	assert.equal(h.model.asked, 1);
 	// while the model is thinking
 	refused(await h.run(w, [() => { h.phone.at = "chat"; return swipe; }]), "foreign_app", 0);
+	refused(await h.run(w, [() => { h.phone.at = "chat"; return done; }]), "foreign_app", 0);
 	// between the two looks around the element list
 	refused(await h.run({ ...w, before: (n) => { if (n === "mobile_list_elements_on_screen") h.phone.at = "chat"; } }, [swipe]), "foreign_app", 0);
 	// opened by our own tap
@@ -183,13 +214,51 @@ test("another app in front: stop. Its screen is not sent to the model and not to
 	jump.screens.chat = chat;
 	jump.screens.home.els.push(el("今日活动", 400, 1200, 300, 90, { go: "chat" }));
 	refused(await h.run(jump, [tap(jump.screens.home.els.at(-1)), swipe]), "foreign_app", 1);
+	assert.equal(h.model.asked, 1);
 });
 
-test("captcha, login, SMS, face and risk pages end the run", async () => {
-	for (const [text, rule] of [["请依次点击下图图标", "verify_captcha"], ["密码登录", "login"], ["获取验证码", "verify_sms"], ["人脸识别验证", "verify_face"], ["账号存在风险", "verify_risk"]]) {
-		const w = world({ start: "v" });
-		w.screens.v = { els: [page, el(text, 200, 500, 700, 90)] };
-		refused(await h.run(w, [swipe]), rule, 0);
+// calls hook() on the look at the foreground app that comes right before a write, after the rules have said yes
+const beforeWrite = (hook) => {
+	let reads = 0, looks = 0;
+	return (n) => {
+		if (n === "mobile_list_elements_on_screen") { reads++; looks = 0; }
+		if (n === "mobile_get_foreground_app" && ++looks === 2 && reads === 2) hook();
+	};
+};
+
+test("the app or the page changes after the check, before the action: nothing is sent", async () => {
+	const w = world({ start: "search" });
+	w.screens.chat = { pkg: "com.example.chat", els: [page, el("聊天", 40, 100, 200, 60)] };
+	w.screens.web = { ...w.screens.search, activity: "com.example.WebActivity" };
+	for (const a of [tap(go.search), swipe, type, { name: "back", args: {} }]) {
+		refused(await h.run({ ...w, before: beforeWrite(() => { h.phone.at = "chat"; }) }, [a]), "foreign_app", 0);
+		refused(await h.run({ ...w, before: beforeWrite(() => { h.phone.at = "web"; }) }, [a]), "screen_changed", 0);
+	}
+	// in the middle of erasing the old text
+	refused(await h.run({ ...w, before: (n) => { if (n === "mobile_press_button" && h.phone.touches.length === 2) h.phone.at = "chat"; } }, [type]), "foreign_app", 2);
+});
+
+test("a button without text over a search result is not tapped", async () => {
+	const w = world({ start: "results" });
+	w.screens.results.els.push({ ...box(100, 1200, 400, 300, { go: "checkout" }), type: "android.widget.ImageView" });
+	refused(await h.run(w, [tap(go.card, "某品牌抽纸整箱家")]), "unknown_target", 0);
+});
+
+test("captcha, login, SMS, face and risk pages: the picture is not sent, nothing is touched", async () => {
+	for (const [text, rule] of [["请依次点击下图图标", "verify_captcha"], ["验证", "verify_captcha"], ["密码登录", "login"], ["获取验证码", "verify_sms"], ["人脸识别", "verify_face"], ["账号存在风险", "verify_risk"]]) {
+		// over an ordinary page: same app, same activity, plenty of readable text underneath
+		const w = world({ start: "results" });
+		w.screens.results.els.push(el(text, 200, 500, 700, 90));
+		refused(await h.run(w, [done]), rule, 0);
+		assert.equal(h.model.asked, 0, text);
+	}
+});
+
+test("a verification that comes up while the model is thinking: done is not success", async () => {
+	for (const a of [done, { name: "give_up", args: { reason: "x" } }, swipe]) {
+		const w = world({ start: "results" });
+		w.screens.v = { els: [...w.screens.results.els, el("验证", 200, 500, 700, 90)] };
+		refused(await h.run(w, [() => { h.phone.at = "v"; return a; }]), "verify_captcha", 0);
 	}
 });
 
@@ -249,9 +318,39 @@ test("manual stop while the model is thinking: at once, nothing touched", async 
 });
 
 test("manual stop between the check and the tap: no tap", async () => {
-	const r = await h.run(world({ before: (n) => { if (n === "mobile_list_elements_on_screen") h.model.agent.stop.trigger("manual", "test"); } }), [tap(go.box)], {}, (agent) => { h.model.agent = agent; });
+	const r = await h.run(world({ before: beforeWrite(() => h.model.agent.stop.trigger("manual", "test")) }), [tap(go.box)], {}, (agent) => { h.model.agent = agent; });
 	stopped(r, "manual");
 	assert.equal(h.phone.touches.length, 0);
+});
+
+test("a stop in the middle of typing: the key on its way is the last one", async () => {
+	const slow = async (n) => { if (n === "mobile_press_button") { h.model.agent.stop.trigger("manual", "test"); await sleep(100); } };
+	const r = await h.run(world({ start: "search", before: slow }), [type], {}, (agent) => { h.model.agent = agent; });
+	stopped(r, "manual");
+	assert.deepEqual([h.phone.touches.length, h.phone.typed], [1, []]);
+});
+
+test("a stop while an action hangs: the phone is released after the grace time, not after the action", async () => {
+	let early = null;
+	const hang = async (n) => {
+		if (n !== "mobile_swipe_on_screen") return;
+		h.model.agent.stop.trigger("manual", "test");
+		setTimeout(async () => { early = await h.free(); }, 900);
+		await sleep(2000);
+	};
+	const r = await h.run(world({ before: hang }), [swipe, swipe], {}, (agent) => { h.model.agent = agent; });
+	stopped(r, "manual");
+	assert.equal(early, true, "free while the action was still hanging");
+	assert.ok(r.release_ms >= 150 && r.release_ms < 900, String(r.release_ms));
+	assert.equal(h.phone.touches.length, 1);
+});
+
+test("a stop while queueing: the phone is not taken afterwards", async () => {
+	await h.other("mobile_get_foreground_app");
+	setTimeout(() => h.other("lease_release"), 250);
+	const r = await h.run(world(), [done], { timing: { queueMaxMs: 5000, graceMs: 10 } }, (agent) => setTimeout(() => agent.stop.trigger("manual", "test"), 100));
+	stopped(r, "manual");
+	assert.deepEqual([h.phone.touches.length, h.model.asked], [0, 0]);
 });
 
 test("stop file", async () => {
@@ -272,23 +371,41 @@ test("time limit", async () => {
 	assert.ok(r.total_ms < 2500);
 });
 
-test("cost limit: the answer that reaches it is not executed", async () => {
-	const big = { ...USAGE, input_tokens: 1000007 }; // 1.5 CNY each
-	const r = await h.run(world(), Array(5).fill({ ...swipe, usage: big }), { maxCny: 2.9 });
+const big = { ...USAGE, input_tokens: 1000007 }; // 1.5 CNY each
+const seeded = (name, cny) => {
+	const ledger = path.join(h.root, name);
+	fs.writeFileSync(ledger, JSON.stringify({ id: "earlier", cny }) + "\n");
+	return ledger;
+};
+
+test("cost limit: an answer that reaches it is not executed", async () => {
+	const r = await h.run(world(), [{ ...swipe, usage: big }], { maxCny: 1.4 });
 	stopped(r, "cost");
-	assert.deepEqual([h.model.asked, h.phone.touches.length], [2, 1]);
-	assert.ok(r.cost_cny > 2.9 && r.cost_cny < 3.1);
+	assert.deepEqual([h.model.asked, h.phone.touches.length], [1, 0]);
 });
 
-test("cost limit counts earlier runs in the same ledger, and requests that never reported usage", async () => {
-	const ledger = path.join(h.root, "shared.jsonl");
-	const a = await h.run(world(), [{ ...done, usage: { ...USAGE, input_tokens: 1000007 } }], { ledger });
-	assert.equal(a.status, "done");
-	const b = await h.run(world(), [swipe, done], { ledger, maxCny: 1.5 });
-	stopped(b, "cost");
-	assert.equal(h.model.asked, 0);
-	const c = await h.run(world(), [{ hang: true }, { ...done, usage: null }], { timing: { modelTimeoutMs: 100 } });
-	assert.ok(c.cost_cny >= 2 * (3000 * 6) / 1e6, "both kept at the estimate");
+test("cost limit: a request that might not fit is not sent", async () => {
+	const r = await h.run(world(), Array(5).fill({ ...swipe, usage: big }), { maxCny: 2.9 });
+	stopped(r, "cost");
+	assert.deepEqual([h.model.asked, h.phone.touches.length], [1, 1]);
+	assert.ok(r.ledger_cny < 2.9);
+	// across runs, right below the limit
+	const near = await h.run(world(), [done], { ledger: seeded("near.jsonl", 26.99) });
+	stopped(near, "cost");
+	assert.deepEqual([h.model.asked, near.ledger_cny], [0, 26.99]);
+	assert.equal((await h.run(world(), [done], { ledger: seeded("far.jsonl", 26) })).status, "done");
+});
+
+test("requests that never reported usage stay in the ledger at the most they can cost", async () => {
+	const r = await h.run(world(), [{ hang: true }, { ...done, usage: null }], { timing: { modelTimeoutMs: 100 } });
+	const lines = fs.readFileSync(r.cfg.ledger, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+	assert.deepEqual(lines.map((l) => l.estimate), [true, true]);
+	assert.ok(r.cost_cny > 0.15 && Math.abs(r.cost_cny - lines[0].cny - lines[1].cny) < 1e-3);
+});
+
+test("an endless answer is cut off", async () => {
+	const r = await h.run(world(), [{ ...swipe, delta: "字".repeat(4000) }, done]);
+	assert.deepEqual([r.status, r.sessions, h.phone.touches.length], ["done", 2, 0]);
 });
 
 test("an unreadable ledger stops the run before it starts", () => {
@@ -348,7 +465,7 @@ test("SIGTERM: stops, releases the phone, exit code 4", async () => {
 	h.model.reset([{ hang: true }]);
 	const out = path.join(h.root, "cli");
 	const { p, exit } = cli(["--app", "taobao", "--goal", "搜索纸巾", "--ledger", path.join(h.root, "cli.jsonl"), "--out", out]);
-	while (!h.model.asked) await new Promise((r) => setTimeout(r, 20));
+	while (!h.model.asked) await sleep(20);
 	assert.equal(await h.free(), false, "held while running");
 	p.kill("SIGTERM");
 	const { code, err } = await exit;

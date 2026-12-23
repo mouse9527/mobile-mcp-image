@@ -9,11 +9,16 @@
 
 const SILENCE = Buffer.alloc(16 * 2 * 200).toString("base64"); // 200 ms of 16 kHz pcm16; an image needs some audio before it
 
+const MAX_ANSWER = 3000; // characters; a longer answer is cut off by closing the session
+// upper bounds in tokens, for the check before a request is sent. Measured: an image is 592, 200 ms of audio 7
+const PER_CHAR = 2, PER_TURN = 1500;
+
 class ModelDown extends Error {}
 
 class RealtimeSession {
 	constructor({ url, key, model, timeoutMs, frameGapMs, instructions, tools }) {
-		Object.assign(this, { url, key, model, timeoutMs, frameGapMs, instructions, tools, turns: 0, lastFrame: 0, lastInput: 0, cur: null, dead: null });
+		Object.assign(this, { url, key, model, timeoutMs, frameGapMs, instructions, tools, turns: 0, lastFrame: 0, cur: null, dead: null,
+			history: PER_CHAR * (instructions.length + JSON.stringify(tools).length) }); // everything sent and answered so far is billed again each turn
 	}
 
 	wait(onEvent) {
@@ -53,14 +58,19 @@ class RealtimeSession {
 		return ready;
 	}
 
+	// the most the next request can use, whatever the model answers
+	most(text) { return { input: this.history + PER_TURN + PER_CHAR * text.length, output: PER_CHAR * MAX_ANSWER }; }
+
 	// -> {calls: [{name, raw}], text, usage, status}
 	async ask(text, image) {
 		const gap = this.lastFrame + this.frameGapMs - Date.now();
 		if (gap > 0) await new Promise((r) => setTimeout(r, gap));
 		const calls = [];
-		let said = "";
+		let said = "", length = 0;
+		const most = this.most(text);
 		const done = this.wait((ev) => {
-			if (ev.type === "response.function_call_arguments.done") calls.push({ name: ev.name, raw: ev.arguments });
+			if (typeof ev.delta === "string" && (length += ev.delta.length) > MAX_ANSWER) this.die("answer too long");
+			else if (ev.type === "response.function_call_arguments.done") calls.push({ name: ev.name, raw: ev.arguments });
 			else if (ev.type === "response.text.done" || ev.type === "response.output_text.done") said += ev.text || "";
 			else if (ev.type === "response.done") this.cur.ok(ev.response || {});
 		});
@@ -74,7 +84,8 @@ class RealtimeSession {
 			this.turns++;
 		}
 		const r = await done;
-		if (r.usage && r.usage.input_tokens) this.lastInput = r.usage.input_tokens;
+		const u = r.usage || {};
+		this.history = Number.isFinite(u.input_tokens) && Number.isFinite(u.output_tokens) ? u.input_tokens + u.output_tokens : most.input + most.output;
 		return { calls, text: said, usage: r.usage, status: r.status };
 	}
 

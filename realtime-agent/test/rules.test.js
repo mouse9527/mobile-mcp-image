@@ -10,7 +10,8 @@ const obs = (els, app = {}) => ({ app: { pkg: TAOBAO, activity: "com.example.Mai
 const at = (e) => ({ x: e.coordinates.x + Math.floor(e.coordinates.width / 2), y: e.coordinates.y + Math.floor(e.coordinates.height / 2) });
 const page = box(0, 0, W, H);
 const filler = [el("全部宝贝", 40, 200, 200, 60), el("商品参数说明", 40, 300, 300, 60), el("店铺推荐", 40, 400, 200, 60)];
-const judge = (els, e, target) => judgeTap(obs([page, ...filler, ...els]), at(e), target);
+// the model names what it sees; by default the very text of the element
+const judge = (els, e, target = e.text || e.label) => judgeTap(obs([page, ...filler, ...els]), at(e), target);
 
 const ORDER_TEXTS = ["提交订单", "立即购买", "去支付", "确认支付", "先用后付", "0 元下单", "０元下单", "0元下单", "支持0元下单", "免拼购买", "发起拼单", "立即拼单", "去拼单",
 	"单独购买", "立即参与万人团 ¥9.9", "秒杀价 券后¥19", "¥2100 免拼购买", "¥99购买", "领券购买", "立即抢购", "马上抢", "立即付定金", "立即预订", "立即支付¥12.8", "确认下单", "Buy Now", "立 即 购 买"];
@@ -28,7 +29,8 @@ test("ordering words in the label, or split over several texts, count too", () =
 	const icon = { ...box(700, 1200, 400, 120), label: "立即购买，按钮" };
 	assert.equal(judge([icon], icon).rule, "order_button");
 	const btn = box(700, 1200, 400, 130), a = el("立即", 720, 1230, 80, 60), b = el("购买", 810, 1230, 80, 60);
-	assert.equal(judge([btn, a, b], btn).rule, "order_button");
+	assert.equal(judge([btn, a, b], a).rule, "order_button");
+	assert.equal(judge([btn, a, b], btn).rule, "unknown_target", "between the two texts");
 });
 
 test("a harmless text inside an ordering button is refused", () => {
@@ -84,13 +86,38 @@ test("nothing readable under the point: refused", () => {
 	const img = { ...box(300, 900, 500, 300), type: "android.widget.ImageView" };
 	assert.equal(judge([img], img).rule, "unknown_target");
 	assert.equal(judgeTap(obs([]), { x: 5, y: 5 }).rule, "unknown_target");
-	const dialog = box(200, 900, 800, 700), pic = { ...box(250, 950, 700, 300), type: "android.widget.ImageView" };
-	assert.equal(judge([dialog, pic, el("恭喜你获得一份新人专享的大礼包", 250, 1280, 700, 60), el("马上收下", 400, 1450, 400, 100)], pic).ok, false);
+	const card = { ...box(20, 900, 570, 900), label: "某品牌抽纸整箱家庭装 29.9元 包邮" }, pic = { ...box(40, 920, 530, 530), type: "android.widget.ImageView" };
+	assert.equal(judge([card, pic], pic, "某品牌抽纸整箱").rule, "unknown_target", "the text of the box around it is not borrowed");
+});
+
+test("a button without text lying over a product card is not tapped, whatever its size, type or place in the list", () => {
+	const card = box(20, 900, 570, 900), title = el("某品牌抽纸整箱家庭装", 40, 1480, 520, 110);
+	const over = (x, y, w, h, type) => ({ ...box(x, y, w, h), type });
+	for (const type of ["android.widget.ImageView", "android.widget.Button", "android.view.ViewGroup"]) {
+		const small = over(200, 1500, 200, 70, type), big = over(0, 1400, 1200, 300, type);
+		assert.equal(judge([card, title, small], title).rule, "unknown_target", `${type} small`);
+		assert.equal(judge([small, card, title], title).rule, "unknown_target", `${type} small, listed first`);
+		assert.equal(judge([card, title, big], title).rule, "overlapping_target", `${type} big`);
+	}
+	assert.equal(judge([card, over(0, 1400, 1200, 300, "android.widget.Button"), title], title).rule, "overlapping_target", "listed before the title");
+	assert.equal(judge([over(0, 1400, 1200, 300, "android.view.ViewGroup"), el("别处", 40, 2000, 200, 60), title], title).rule, "overlapping_target", "not a container of what follows it");
+	// a text of another layer on the same spot
+	assert.equal(judge([card, title, el("新人专享活动说明第一条第二条", 0, 1400, 1200, 300)], title).rule, "overlapping_target");
+	// listed exactly like a container: only the picture tells, and the model does not see the title there
+	const like = over(30, 1470, 540, 130, "android.view.ViewGroup");
+	for (const seen of ["确定按钮", "圆形图标", "", "红色按钮"]) assert.equal(judge([card, like, title], title, seen).ok, false, seen);
+	assert.equal(judge([card, like, title], title, "某品牌抽纸整箱").ok, true);
+	assert.equal(judge([card, title], title, "白色的抽纸").rule, "target_mismatch");
+});
+
+test("a harmless text next to a confirm text in one button is refused", () => {
+	const btn = box(400, 1200, 400, 130), a = el("白色大号", 420, 1210, 200, 50), b = el("确定", 420, 1270, 200, 50);
+	assert.equal(judge([btn, a, b], a).rule, "unclear_button");
 });
 
 test("what the model says it is tapping also counts", () => {
 	const b = el("精选好物", 400, 1200, 300, 100);
-	assert.equal(judge([b], b, "精选好物").ok, true);
+	assert.equal(judge([b], b).ok, true);
 	assert.equal(judge([b], b, "立即购买按钮").rule, "order_intent");
 	assert.equal(judge([b], b, "去结算").rule, "order_intent");
 	assert.equal(judge([b], b, "加入购物车").rule, "unclear_button");
@@ -119,10 +146,10 @@ test("a card loses its exceptions once a purchase bar is on the screen", () => {
 test("pages that stop everything", () => {
 	const rule = (t) => (checkPage(obs([page, ...filler, el(t, 200, 700, 700, 80)]), TAOBAO) || {}).rule;
 	for (const t of ["确认订单", "提交订单", "支付方式", "立即支付¥12.8", "收银台", "实付款 ¥30"]) assert.equal(rule(t), "checkout_page", t);
-	for (const t of ["安全验证", "请依次点击下图文字", "拖动滑块完成拼图", "向右滑动完成验证"]) assert.equal(rule(t), "verify_captcha", t);
-	for (const t of ["获取验证码", "短信验证", "请输入短信验证码"]) assert.equal(rule(t), "verify_sms", t);
-	for (const t of ["人脸识别验证", "刷脸登录"]) assert.equal(rule(t), "verify_face", t);
-	for (const t of ["账号存在风险", "请在常用设备登录"]) assert.equal(rule(t), "verify_risk", t);
+	for (const t of ["验证", "安全验证", "身份验证", "请依次点击", "请依次点击下图文字", "拖动滑块", "拖动滑块完成拼图", "向右滑动", "向右滑动完成验证", "拖动滑块，刚露出完整的 1 个钥匙就松开"]) assert.equal(rule(t), "verify_captcha", t);
+	for (const t of ["验证码", "获取验证码", "短信验证", "请输入短信验证码"]) assert.equal(rule(t), "verify_sms", t);
+	for (const t of ["人脸识别", "请进行人脸识别", "人脸识别验证", "刷脸登录"]) assert.equal(rule(t), "verify_face", t);
+	for (const t of ["账号存在风险", "设备异常", "账号已被限制", "请在常用设备登录"]) assert.equal(rule(t), "verify_risk", t);
 	for (const t of ["登录", "登录/注册", "密码登录", "一键登录"]) assert.equal(rule(t), "login", t);
 	for (const t of ["向右滑动查看更多", "加入购物车", "3000+人付款"]) assert.equal(rule(t), undefined, t);
 });
@@ -149,9 +176,23 @@ test("typing: only into a focused search box", () => {
 	assert.equal(judgeType(obs([page, ...filler, input({ focused: true }), el("搜索", 0, 0, 90, 90), el("发送", 950, 100, 150, 90)])).rule, "out_of_scope");
 });
 
-test("cart details and product title", () => {
-	const d = cartDetails(obs([page, ...filler, el("已选：白色 大号", 40, 900, 500, 60), el("数量", 40, 1500, 100, 60), el("1", 900, 1500, 60, 60)]));
-	assert.deepEqual(d, { sheet: true, sku: "已选：白色 大号", quantity: 1 });
-	assert.deepEqual(cartDetails(obs([page, ...filler])), { sheet: false, sku: null, quantity: null });
-	assert.equal(productTitle(obs([page, ...filler, el("某品牌抽纸整箱家庭装 24 包", 40, 1500, 1100, 80)])), "某品牌抽纸整箱家庭装 24 包");
+
+const sheet = [el("已选：白色 大号", 40, 900, 500, 60), el("数量", 40, 1500, 100, 60), el("1", 900, 1500, 60, 60)];
+test("cart details: missing or not unique means not known", () => {
+	const d = (...els) => cartDetails(obs([page, ...filler, ...els]));
+	assert.deepEqual(d(...sheet), { sheet: true, sku: "已选：白色 大号", quantity: 1 });
+	assert.deepEqual(d(), { sheet: false, sku: null, quantity: null });
+	assert.equal(d(...sheet, el("已选：黑色", 40, 2000, 500, 60)).sku, null);
+	assert.equal(d(...sheet, el("请选择 尺码", 40, 2000, 500, 60)).sku, null);
+	assert.equal(d(...sheet, el("99", 700, 1500, 60, 60)).quantity, null);
+	assert.equal(d(sheet[1], sheet[2], { ...el("白色", 40, 1000, 100, 60), selected: true }).sku, null, "a selected tab or option alone is no proof");
+});
+
+test("product title: only the text that begins like the tapped search result", () => {
+	const slogan = el("全场满减叠加补贴退货包运费假一赔十正品保障放心购", 40, 1300, 1100, 60), title = el("某品牌抽纸整箱家庭装 24 包", 40, 1500, 1100, 80);
+	const got = (tapped, ...els) => productTitle(obs([page, ...filler, ...els]), tapped);
+	assert.equal(got("某品牌抽纸整箱家庭装 29.9元", slogan, title), "某品牌抽纸整箱家庭装 24 包");
+	assert.equal(got("某品牌抽纸整箱家庭装 29.9元", slogan), null);
+	assert.equal(got("某品牌抽纸整箱家庭装 全场满减叠加补贴退货包运费", slogan, title), null, "two candidates");
+	assert.equal(got("", slogan, title), null);
 });

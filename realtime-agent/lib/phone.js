@@ -5,7 +5,8 @@ const { Halt } = require("./stop.js");
 
 const BUSY = /手机正在被另一个任务使用/;
 const NEEDED = ["mobile_list_available_devices", "mobile_get_screen_size", "mobile_get_foreground_app", "mobile_launch_app",
-	"mobile_take_screenshot", "mobile_batch_commands", "lease_status", "lease_release"];
+	"mobile_take_screenshot", "mobile_batch_commands", "mobile_click_on_screen_at_coordinates", "mobile_swipe_on_screen", "mobile_type_keys",
+	"mobile_press_button", "lease_status", "lease_release"];
 const FOREGROUND = /Foreground app: [^\n]*\(([\w.]+)\)(?:, activity: ([^\s]+))?/;
 const ELEMENTS = "Found these elements on screen: ";
 
@@ -41,8 +42,8 @@ function parseElements(json) {
 }
 
 class Phone {
-	constructor({ url, key, holder, timeoutMs, stop, maxImageB64 }) {
-		Object.assign(this, { url, key, holder, timeoutMs, stop, maxImageB64, seq: 0, session: null, names: {}, pending: new Set(),
+	constructor({ url, key, holder, timeoutMs, heldTimeoutMs, graceMs, stop, maxImageB64 }) {
+		Object.assign(this, { url, key, holder, timeoutMs, heldTimeoutMs, graceMs, stop, maxImageB64, seq: 0, session: null, names: {}, pending: new Set(),
 			touched: false, device: null, screen: null });
 	}
 
@@ -131,6 +132,7 @@ class Phone {
 			}
 		}
 		if (!/你持有手机/.test((await stop.race(this.call("lease_status"))).text)) throw new Halt("error", "holder", "拿不到手机的占用");
+		this.timeoutMs = this.heldTimeoutMs; // no more queueing from here on
 		const m = (await stop.race(this.call("mobile_get_screen_size", { device: this.device }))).text.match(/(\d+)x(\d+)/);
 		if (!m) throw new PhoneError("no screen size");
 		this.screen = { w: Number(m[1]), h: Number(m[2]) };
@@ -149,7 +151,7 @@ class Phone {
 		}
 	}
 
-	// ---- reading. The foreground app is read AFTER the screenshot: if someone switched apps, the frame is not used
+	// ---- reading. The caller reads the page AFTER the screenshot, and sends the picture only if that page is fine
 	async frame() {
 		for (const maxSize of [1184, 1000, 800]) {
 			const { image } = await this.stop.race(this.call("mobile_take_screenshot", { device: this.device, maxSize }));
@@ -159,7 +161,7 @@ class Phone {
 			if (!size) throw new PhoneError("screenshot is not a JPEG");
 			// rotated or cropped: positions in the picture would not be positions on the screen
 			if (Math.abs(size.w / size.h - this.screen.w / this.screen.h) > 0.02) throw new Halt("error", "geometry", "截图和屏幕比例对不上");
-			return { image: image.data, app: await this.foreground() };
+			return image.data;
 		}
 		throw new PhoneError("screenshot too large");
 	}
@@ -183,24 +185,26 @@ class Phone {
 		}
 	}
 
-	// ---- acting: the only two places that touch the screen, both followed by a look at the foreground app
-	async act(steps) {
-		this.stop.check(); // last look before anything is sent
-		return parseApp((await this.stop.race(this.batch([...steps, ["mobile_get_foreground_app"]]))).split("\n").pop());
+	// ---- acting: the only place that touches the screen. One write per request, so a stop leaves at most the one already on
+	// its way; and right before each write the app and page must still be the ones the rules judged. The gateway has no
+	// "tap only if", so what changes between that answer and the tap cannot be caught (README, known limits)
+	async write(name, args, seen) {
+		const now = await this.foreground();
+		if (!now || now.pkg !== seen.pkg) throw new Halt("blocked", "foreign_app", "动作发出前，前台换成了别的 App 或读不到");
+		if (now.activity !== seen.activity) throw new Halt("blocked", "screen_changed", "动作发出前，页面已经变了");
+		this.stop.check();
+		await this.stop.race(this.call(name, { device: this.device, ...args }));
 	}
 
-	tap(p) { return this.act([["mobile_click_on_screen_at_coordinates", { x: p.x, y: p.y }]]); }
-	back() { return this.act([["mobile_press_button", { button: "BACK" }]]); }
-	swipe(s) { return this.act([["mobile_swipe_on_screen", s]]); }
-	type(text, erase) {
-		return this.act([...Array.from({ length: erase }, () => ["mobile_press_button", { button: "BACKSPACE" }]), ["mobile_type_keys", { text }]]);
+	tap(p, seen) { return this.write("mobile_click_on_screen_at_coordinates", { x: p.x, y: p.y }, seen); }
+	back(seen) { return this.write("mobile_press_button", { button: "BACK" }, seen); }
+	swipe(s, seen) { return this.write("mobile_swipe_on_screen", s, seen); }
+	async type(text, erase, seen) {
+		for (let i = 0; i < erase; i++) await this.write("mobile_press_button", { button: "BACKSPACE" }, seen);
+		await this.write("mobile_type_keys", { text }, seen);
 	}
 
-	// -> true when the gateway confirmed that this run no longer holds the phone. A call still on its way could take the
-	// lease again after the release, so those are waited for first
-	async release() {
-		if (!this.touched) return true;
-		await Promise.allSettled([...this.pending]);
+	async releaseOnce() {
 		for (let i = 0; i < 3; i++) {
 			try {
 				if (/已释放|本来就是空闲/.test((await this.call("lease_release")).text)) return true;
@@ -210,6 +214,25 @@ class Phone {
 			await new Promise((r) => setTimeout(r, 200 * (i + 1)));
 		}
 		return false;
+	}
+
+	// -> {released, ms}: did the gateway confirm that this run no longer holds the phone, and after how long.
+	// A request already on its way gets graceMs to finish, then the phone is released regardless. If it is still running
+	// then, it is waited for and the release repeated: a call that was queueing may have taken the lease in the meantime
+	async release() {
+		const t = performance.now();
+		if (!this.touched) return { released: true, ms: 0 };
+		const onTheWay = Promise.allSettled([...this.pending]).then(() => true);
+		let timer;
+		const finished = await Promise.race([onTheWay, new Promise((r) => { timer = setTimeout(r, this.graceMs, false); })]);
+		clearTimeout(timer);
+		let released = await this.releaseOnce();
+		const ms = Math.round(performance.now() - t);
+		if (!finished) {
+			await onTheWay;
+			released = await this.releaseOnce();
+		}
+		return { released, ms };
 	}
 }
 

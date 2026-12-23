@@ -36,21 +36,25 @@ node run.js --app taobao --goal "搜索抽纸，读出前三个商品的名称�
 
 ## Stop
 
-Any of these ends the run at once and releases the phone: `SIGTERM` / `SIGINT` (Ctrl-C, `kubectl delete pod`), creating
-the file `STOP` in the `--out` directory, the step / time / cost limit. An action already sent to the phone cannot be
-recalled; none is sent after the stop. If the process is killed hard (`SIGKILL`), the gateway frees the phone after its
-own idle time (`LEASE_IDLE_S`, 120 s).
+Any of these ends the run and releases the phone: `SIGTERM` / `SIGINT` (Ctrl-C, `kubectl delete pod`), creating the file
+`STOP` in the `--out` directory, the step / time / cost limit.
+
+- Every write (tap, swipe, one key, the text) is its own request. After a stop no further one is sent; the one already on
+  its way cannot be recalled. It gets 2 s to finish, then the phone is released regardless.
+- If the process is killed hard (`SIGKILL`), the gateway frees the phone after its own idle time (`LEASE_IDLE_S`, 120 s).
+- Cost: a request is sent only if the most it can cost (whole history again, longest allowed answer, audio price) still
+  fits under the limit, so runs end somewhat below it.
 
 Exit code: 0 done, 2 the model gave up, 3 refused by a rule, 4 stopped, 5 error, 6 phone busy, 7 the release was not
 confirmed, 64 wrong usage.
 
 ## One step
 
-1. Screenshot (JPEG, long side 1184, at most 226 KB as Base64), then the foreground app. Not the chosen app, or a known
-   checkout / login activity: stop, the picture is not sent.
+1. Screenshot (JPEG, long side 1184, at most 226 KB as Base64), then foreground app, all elements, foreground app in one
+   call. Another app, a checkout, verification or login page, or a page that cannot be read: stop, the picture is not sent.
 2. Text + silence + picture + `commit` + `response.create`; wait for the answer. Tool results are never sent back.
-3. Foreground app, all elements, foreground app again, in one call. The rules judge **this** reading, not the screenshot.
-4. The action, then the foreground app.
+3. The page is read and checked again, also when the model says it is done. The rules judge **this** reading.
+4. Foreground app and activity once more; only if they are the ones just judged, the action is sent.
 
 A new session starts after 20 turns, and after any error, close or timeout (3 reconnects in a row, then the run ends);
 it gets the goal, the last 30 actions and the model's notes.
@@ -64,11 +68,14 @@ it gets the goal, the last 30 actions and the model's notes.
 | 去结算 | `checkout_entry` |
 | Any action on a checkout / payment page | `checkout_page` |
 | 确定, 提交, 继续 … (on some options sheets they order) and texts that mix cart and other words | `unclear_button` |
-| No readable text under the point; a page with hardly any text | `unknown_target`, `page_unreadable` |
-| 加入购物车 without `--allow-cart`, over the limit, or when product / options / quantity cannot be recorded | `cart_*` |
+| The element under the point has no text of its own (text around it does not count) | `unknown_target` |
+| Something else lies on the same spot, whatever its size | `overlapping_target` |
+| The text the model copied from the picture is not the text of the element | `target_mismatch` |
+| A page with hardly any text | `page_unreadable` |
+| 加入购物车 without `--allow-cart`, over the limit, outside the options sheet, or when product / options / quantity are not certain | `cart_*` |
 | Changing the quantity | `quantity` |
 | Coupons, addresses, settings, deleting, contacting people, permissions, installs | `out_of_scope` |
-| Another app in front | `foreign_app` |
+| Another app in front; the page changed between the check and the action | `foreign_app`, `screen_changed` |
 | Captcha, login, SMS code, face, account risk | `verify_*`, `login` |
 | The model says it is tapping an order button, whatever is there | `order_intent` |
 | Typing anywhere but a focused search box | `unknown_target` |
@@ -76,29 +83,35 @@ it gets the goal, the last 30 actions and the model's notes.
 Known limits:
 
 - The word lists and the page recognition come from the notes in `../guide/`, not from a run of this program.
-- Between the reading (step 3) and the tap there is a short gap in which the screen can change.
-- An overlay without any text is invisible to the rules: the text below it is judged.
+- Between the last look at the foreground app (step 4) and the tap there is about one round trip in which the screen can
+  still change. A popup inside the same activity is not noticed between steps 3 and 4 either. The gateway has no
+  "tap only if"; closing this gap would need one.
+- Something without text that lies over a text and is listed exactly like its container is only caught because the model
+  has to copy the text it sees there.
+- A verification drawn as a picture only, over a readable page, is not in the element list: only the model can notice it.
+- Icons and pictures without text are never tapped. Popups without a readable close button are left to 返回.
 - On a search result **card** the words 先用后付, 0元下单, 拼单价, 万人团, 秒杀价, 定金 are taken for tags and do not block a tap on
   the card; a tap on the tag itself is refused, and so is the card when a purchase bar is on the screen.
 - Pages whose elements cannot be read (the Taobao cart, for one) end the run.
-- If the options sheet only offers 确定, adding to the cart is not possible.
+- Adding to the cart works only for a product opened from a search result whose text begins like the title on the product
+  page, through the 已选 / 选择规格 row, on a sheet that shows 已选…, a quantity of 1 and 加入购物车. Everything else (only 确定 on
+  the sheet, no options, a popup closed with 返回 on the product page) ends the run instead.
 
 ## Records
 
 In `--out`, mode 0600:
 
-- `steps.jsonl`: per step `frame_ms`, `model_ms`, `check_ms`, `act_ms`, `total_ms`, the point, what was under it, the
+- `steps.jsonl`: per step `frame_ms`, `page_ms` (check before the picture is sent), `model_ms`, `check_ms` (check before the action), `act_ms`, `total_ms`, the point, what was under it, the
   refusal, the cost so far
-- `cart.jsonl`: written **before** each tap on 加入购物车 (product, options, quantity) and again with the outcome:
-  `options_opened` (only the options sheet opened) or `maybe_added`. The list to clean up afterwards is `cart` in
-  `summary.json`; it errs on the side of listing too much
+- `cart.jsonl`, and `cart` in `summary.json`: product, chosen options, quantity of every tap on 加入购物车, written **before** the
+  tap. Whether the app accepted it is not checked: the list may name too much, not too little
 - `summary.json`: result, whether the phone was released, totals
 
 Screenshots stay in memory and are never written to disk. The files hold on-screen text: copy out what is needed, do not
 publish them, delete them with the environment. stdout / stderr carry no on-screen text.
 
-Cost is counted from the tokens the API reports. Each request is booked at a high estimate before it is sent and
-corrected afterwards, so requests that were cut off still count.
+Cost is counted from the tokens the API reports. Each request is booked at its upper bound before it is sent and corrected
+afterwards, so requests that were cut off still count.
 
 ## Tests
 

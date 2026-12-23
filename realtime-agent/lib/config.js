@@ -16,7 +16,9 @@ const TIMING = {
 	frameGapMs: 1100, // frames closer than 1 s apart are dropped by the API
 	modelTimeoutMs: 20000,
 	backoffMs: [1000, 2000, 4000], // reconnects in a row before giving up
-	phoneTimeoutMs: 75000, // longer than the gateway's own queue wait
+	phoneTimeoutMs: 75000, // while queueing: longer than the gateway's own queue wait
+	heldTimeoutMs: 20000, // once the phone is ours
+	graceMs: 2000, // after a stop: how long a request on its way may delay the release
 	queueRetryMs: 30000,
 	queueMaxMs: 300000,
 	launchWaitMs: 10000,

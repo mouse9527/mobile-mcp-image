@@ -1,6 +1,6 @@
 // Money spent, counted from the tokens the realtime API reports, in a ledger file shared by all runs of a test.
-// Every request is written down at a high estimate BEFORE it is sent and corrected when its usage arrives; a request that
-// was cut off, or a run that was killed, therefore stays in the total at the estimate.
+// A request is only sent if the most it can cost still fits under the limit. It is written down at that amount BEFORE it is
+// sent and corrected when its usage arrives; a request that was cut off, or a run that was killed, stays at that amount.
 "use strict";
 const fs = require("node:fs");
 const crypto = require("node:crypto");
@@ -42,11 +42,13 @@ class Budget {
 		fs.appendFileSync(this.file, JSON.stringify({ t: new Date().toISOString(), id, cny, ...extra }) + "\n");
 	}
 
-	// all tokens at the audio price: above any real request of that size
-	reserve(expectedInputTokens) {
+	// {input, output} = the most tokens the request can use -> an id, or null when it does not fit. All at the audio price
+	reserve({ input, output }) {
+		const cny = (input * PRICE.ai + output * PRICE.ao) / 1e6;
+		if (this.total() + cny > this.maxCny) return null;
 		const id = crypto.randomUUID();
 		this.mine.add(id);
-		this.write(id, ((expectedInputTokens + 3000) * PRICE.ai) / 1e6, { estimate: true });
+		this.write(id, cny, { estimate: true });
 		return id;
 	}
 
