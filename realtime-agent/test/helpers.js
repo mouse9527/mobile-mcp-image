@@ -136,7 +136,7 @@ const USAGE = { input_tokens: 1000, output_tokens: 30, total_tokens: 1030, input
 
 // script: one entry per response.create, in order over all sessions:
 //   {name, args} a call | {raw} a call with these literal arguments | {text} no call | {drop} close the socket | {hang} never answer
-//   | {error} an error event | `screen` in the arguments defaults to "normal" | a function(model) returning one of these. usage: overrides USAGE; usage: null = none reported
+//   | {error} an error event | with {audio: event type} that event first | `screen` in the arguments defaults to "normal" | a function(model) returning one of these. usage: overrides USAGE; usage: null = none reported
 // After the last entry: give_up.
 class FakeModel {
 	constructor() { this.reset([]); }
@@ -183,6 +183,7 @@ class FakeModel {
 		if (a.drop) return sock.destroy();
 		if (a.hang) return undefined;
 		if (a.error) return send({ type: "error", error: { message: a.error } });
+		if (a.audio) send({ type: a.audio, delta: "AAAA" });
 		if (a.text) send({ type: "response.text.done", text: a.text });
 		else send({ type: "response.function_call_arguments.done", name: a.name, arguments: a.raw === undefined ? JSON.stringify({ screen: "normal", ...a.args }) : a.raw });
 		return send({ type: "response.done", response: { status: a.status || "completed", usage: a.usage === undefined ? USAGE : a.usage } });

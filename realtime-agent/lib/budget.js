@@ -8,11 +8,11 @@ const crypto = require("node:crypto");
 // CNY per million tokens: text / image in, audio in, text out, audio out
 const PRICE = { ti: 1.5, ai: 6, to: 4.5, ao: 12 };
 
-// The reported numbers, or null if they are not usable: totals missing, or anything that is not a count
+// The reported numbers, or null if they are not usable: totals missing or smaller than their parts, or anything that is not a count
 function counts(usage) {
 	const u = usage || {}, i = u.input_tokens_details || {}, o = u.output_tokens_details || {};
 	const c = { input: u.input_tokens, output: u.output_tokens, audioIn: i.audio_tokens ?? 0, audioOut: o.audio_tokens ?? 0, textOut: o.text_tokens ?? 0 };
-	return Object.values(c).every((v) => Number.isSafeInteger(v) && v >= 0) ? c : null;
+	return Object.values(c).every((v) => Number.isSafeInteger(v) && v >= 0) && c.textOut <= c.output && c.audioIn <= c.input ? c : null;
 }
 
 // Audio in the output: what is reported as such, and whatever is not reported as text. The larger of the two, the numbers need

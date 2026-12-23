@@ -80,7 +80,9 @@ class RealtimeSession {
 		let said = "";
 		const most = this.most(text);
 		const done = this.wait((ev) => {
-			if (ev.type === "response.function_call_arguments.done") calls.push({ name: ev.name, raw: ev.arguments });
+			// audio although the server confirmed text only: the cost bound is void, whatever the usage says later
+			if (/^response\.(output_)?audio/.test(ev.type)) this.cur.fail(new LimitError("服务端在输出音频"));
+			else if (ev.type === "response.function_call_arguments.done") calls.push({ name: ev.name, raw: ev.arguments });
 			else if (ev.type === "response.text.done" || ev.type === "response.output_text.done") said += ev.text || "";
 			else if (ev.type === "response.done") this.cur.ok(ev.response || {});
 		});

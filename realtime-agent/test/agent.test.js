@@ -404,6 +404,7 @@ test("any audio in the output, or numbers that cannot be used: the run ends, and
 		out(31, { text_tokens: 30, audio_tokens: 1 }), out(31, { audio_tokens: 31 }), out(0, { audio_tokens: 5 }),
 		out(31, { text_tokens: 10 }), out(31, undefined), out(31, {}), // the rest is not called text
 		out(undefined, { text_tokens: 31, audio_tokens: 1 }), out(undefined, { text_tokens: 31 }), { ...out(31, { text_tokens: 31 }), input_tokens: undefined }, {}, // totals missing
+		out(10, { text_tokens: 31 }), { ...out(31, { text_tokens: 31 }), input_tokens: 3 }, // totals smaller than their parts
 		out(31, { text_tokens: 31, audio_tokens: "1" }), out(31, { text_tokens: 31, audio_tokens: -1 }), out("31", { text_tokens: 31 }), out(31, { text_tokens: "31" }), // not counts
 		{ ...out(31, { text_tokens: 31 }), input_tokens_details: { audio_tokens: "7" } },
 	];
@@ -420,6 +421,15 @@ test("any audio in the output, or numbers that cannot be used: the run ends, and
 	assert.equal(costOf({ input_tokens: 0, output_tokens: 0, output_tokens_details: { audio_tokens: 1e6 } }), 12);
 	const dear = await h.run(world(), [{ ...swipe, usage: out(1e6, { audio_tokens: 1e6 }) }, done]);
 	assert.ok(dear.rule === "cost_bound" && dear.cost_cny > 12);
+	// audio events, with no usage or one that looks like text only
+	for (const audio of ["response.audio.delta", "response.output_audio.delta", "response.audio_transcript.delta"]) {
+		for (const usage of [null, USAGE]) {
+			const r = await h.run(world(), [{ ...swipe, audio, usage }, swipe, done]);
+			always(r);
+			assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "model_config", 1, 0], audio);
+			assert.ok(r.cost_cny > 0.29, "stays booked at its bound");
+		}
+	}
 	// the same without audio goes on
 	const fine = await h.run(world(), [{ ...swipe, usage: out(31, { text_tokens: 31, audio_tokens: 0 }) }, { ...swipe, usage: out(31, { text_tokens: 31, audio_tokens: null }) }, done]);
 	assert.deepEqual([fine.status, h.phone.touches.length], ["done", 2]);
