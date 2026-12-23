@@ -243,7 +243,9 @@ function findTarget({ page, elements: els }, sel) {
 // Apps stack layers as large as the page that hold nothing (places for popups and animations); they let touches through.
 // e covers the point and is not related to the target. It does not count only if its whole branch, from where that parts from the
 // target's, is empty: nothing in it is clickable or takes text, has a text, description, hint or pane title, or is unknown,
-// wherever in the branch it is. What such a layer may still be: a picture that takes taps without saying so (README)
+// wherever in the branch it is. One rule for all three places: where a tap lands, where a swipe starts, and what tells the page
+// (on a real phone such layers cover all of that). What a layer that looks empty may still be: a picture that takes taps without
+// saying so, or a popup made of pictures, with the page before it still in the tree underneath (README)
 const HOLDS = ["clickable", "editable", "text", "label", "hint", "pane", "unknown"];
 function mayCover(els, e, target) {
 	const held = chain(els, target), top = chain(els, e).filter((c) => !held.includes(c)).pop();

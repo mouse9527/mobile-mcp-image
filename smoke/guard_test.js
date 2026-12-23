@@ -251,7 +251,9 @@ async function main() {
 				assert.ok(r.about.length >= 1 && r.about.every((i) => r.screen.elements[i].text !== BUY.text));
 			}
 		}
-		for (const args of [swipeList, goBack]) { // over what tells the page
+		setPhone(withLayers(false, node("FrameLayout", [0, 1400, 1200, 300], {}, [away]))); // over the start of the swipe only
+		await refused(`swipe starts under ${name}`, "overlap", swipeList);
+		for (const args of [tapBuy, swipeList, goBack]) { // over what tells the page
 			setPhone(withLayers(false, box([away])));
 			await refused(`${args.action}: layer over the page with ${name}`, "page_covered", args);
 		}
@@ -682,27 +684,37 @@ async function probeTests() {
 	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.listed, found.trees, found.touch], [0, true, true, true, 0, 1,
 		[{ window: 0, rect: FULL_SCREEN, elements: 9, clickable: 3, focused: 0 }], [
 		{ rect: [0, 100, 1200, 100], touch: [[0, 100, 1200, 100]] }, { rect: [0, 0, 9, 9], touch: [[0, 0, 9, 9]] }, { rect: FULL_SCREEN, touch: [FULL_SCREEN], focused: true, same_app: true }]]);
-	assert.deepStrictEqual([found.taps.now, found.texts.now], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
+	assert.deepStrictEqual([found.taps.landing.now, found.texts.now], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
 	assert.deepStrictEqual(found.in_the_way, [{ times: 2, rect: [0, 2380, 1200, 200], clickable: false, visible: true, holds: { label: 1 } }]);
 	assert.deepStrictEqual(asked, ["device.version", "device.dump.ui"]);
 	assert.deepStrictEqual(state().calls, Array(2).fill(`-s ${DEV} shell dumpsys window displays; dumpsys accessibility; dumpsys input`), "one reading, nothing else");
 	ok("guard_probe.js: one reading through the servers that are there; adb and mobilecli are not run; no texts printed");
 
-	// how many would be let through by each rule, and the purchase bar at the bottom
-	const LAYER = (children, props) => node("FrameLayout", FULL_SCREEN, props, children);
-	const counted = async (...layers) => { setPhone([page(...layers)]); const f = await probe(); return [f.taps, f.bottom.taps, f.bottom.each, f.in_the_way.map((x) => x.holds)]; };
-	const RECT = [600, 2400, 400, 120], [three, one] = [{ ok: 3 }, { ok: 1 }];
-	const all = (now, before, point, clickable) => ({ now, before, only_at_the_point: point, only_clickable: clickable });
-	assert.deepStrictEqual(await counted(), [all(three, three, three, three), all(one, one, one, one), [{ rect: RECT, ...all("ok", "ok", "ok", "ok") }], []]);
-	assert.deepStrictEqual(await counted(LAYER(), LAYER()), [all(three, { overlap: 3 }, three, three), all(one, { overlap: 1 }, one, one), [{ rect: RECT, ...all("ok", "overlap", "ok", "ok") }], []]);
+	// by each rule: where the tap lands is fine, and phone_act could really tap (the page has a mark as well); bottom of the page
+	const LAYER = (children, props, rect = FULL_SCREEN) => node("FrameLayout", rect, props, children);
+	const four = (now, before, point, clickable) => ({ now, before, only_at_the_point: point, only_clickable: clickable });
+	const counted = async (layers, expected) => {
+		setPhone([page(...layers)]);
+		const f = await probe();
+		assert.deepStrictEqual({ marks: f.page_marks, landing: f.taps.landing, through: f.taps.let_through, low: f.bottom.landing, low_through: f.bottom.let_through, each: f.bottom.each.map((x) => [x.rect, x.landing]) },
+			{ ...expected, each: [[[600, 2400, 400, 120], Object.fromEntries(Object.entries(expected.low).map(([k, v]) => [k, Object.keys(v)[0]]))]] });
+		return f;
+	};
+	const [three, one, over3, over1] = [{ ok: 3 }, { ok: 1 }, { overlap: 3 }, { overlap: 1 }];
+	await counted([], { marks: { of: 4, now: 4, before: 4 }, landing: four(three, three, three, three), through: four(3, 3, 3, 3), low: four(one, one, one, one), low_through: four(1, 1, 1, 1) });
+	await counted([LAYER(), LAYER()], { marks: { of: 4, now: 4, before: 0 }, landing: four(three, over3, three, three), through: four(3, 0, 3, 3), low: four(one, over1, one, one), low_through: four(1, 0, 1, 1) });
+	// an empty layer over everything that tells the page, but not over the button at the bottom: it lands, and still nothing goes through
+	await counted([LAYER(null, {}, [0, 0, 1200, 2350])], { marks: { of: 4, now: 4, before: 1 }, landing: four(three, { overlap: 2, ok: 1 }, three, three), through: four(3, 0, 3, 3), low: four(one, one, one, one), low_through: four(1, 0, 1, 1) });
 	const farText = node("TextView", [0, 1000, 100, 50], { text: SECRET });
-	assert.deepStrictEqual((await counted(LAYER([farText]))).slice(0, 3), [all({ overlap: 3 }, { overlap: 3 }, three, three), all({ overlap: 1 }, { overlap: 1 }, one, one), [{ rect: RECT, ...all("overlap", "overlap", "ok", "ok") }]]);
-	const image = node("ImageView", RECT, { "content-desc": SECRET });
-	assert.deepStrictEqual(await counted(image), [all({ ok: 2, overlap: 1 }, { ok: 2, overlap: 1 }, { ok: 2, overlap: 1 }, three), all({ overlap: 1 }, { overlap: 1 }, { overlap: 1 }, one),
-		[{ rect: RECT, ...all("overlap", "overlap", "overlap", "ok") }], [{ label: 1 }]]);
-	// the layer is a clickable element itself, with the list of the page under its middle
-	assert.deepStrictEqual((await counted(LAYER(null, { clickable: true })))[0], all({ overlap: 4 }, { overlap: 4 }, { overlap: 3, ok: 1 }, { overlap: 3, ok: 1 }));
-	ok("guard_probe.js: counts what is let through by the rule in use, the one before and two looser ones, also for the bottom of the page");
+	await counted([LAYER([farText])], { marks: { of: 5, now: 0, before: 0 }, landing: four(over3, over3, three, three), through: four(0, 0, 3, 3), low: four(over1, over1, one, one), low_through: four(0, 0, 1, 1) });
+	const image = node("ImageView", [600, 2400, 400, 120], { "content-desc": SECRET }), two = { ok: 2, overlap: 1 };
+	const withImage = await counted([image], { marks: { of: 5, now: 3, before: 3 }, landing: four(two, two, two, three), through: four(2, 2, 2, 3), low: four(over1, over1, over1, one), low_through: four(0, 0, 0, 1) });
+	assert.deepStrictEqual(withImage.in_the_way.map((x) => x.holds), [{ label: 1 }]);
+	// not a page phone_act would act on: whatever the places look like, nothing goes through
+	setPhone([page()], { owner: "" });
+	const foreign = await probe();
+	assert.deepStrictEqual([foreign.app_page, foreign.taps.landing.now, foreign.taps.let_through], [false, three, four(0, 0, 0, 0)]);
+	ok("guard_probe.js: by the rule in use, the one before and two looser ones: how many taps would land, and how many phone_act would let through (none without a page mark)");
 
 	const nothing = path.join(dir, "nothing");
 	fs.mkdirSync(nothing);

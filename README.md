@@ -198,8 +198,8 @@ although they are missing in `elements`. Not numbered like `elements`.
 - `expect.app` and `expect.activity` must be the focused window, before and after the elements are read. Both come from
   the activity the focused window itself belongs to, and the window must carry the same name. A window title alone proves
   nothing, nor does the activity in front on the display: a floating layer without an activity can have the focus. `expect.elements` (at
-  least one) must be in the focused window with nothing over their centre: one activity can show many pages, so name what
-  tells this one.
+  least one) must be in the focused window with nothing over their centre (empty layers do not count, see below): one activity
+  can show many pages, so name what tells this one.
 - `target` (fields `text`, `label`, `id`, `type`, `rect`; all given ones must be equal) must match one element of the focused
   window. Required for everything but `BACK`. `x`, `y` (on the target; default its centre) is where to tap or start the swipe.
 - The tree of the focused window is found by the list of windows Android's accessibility service keeps, which is the one
@@ -211,7 +211,8 @@ although they are missing in `elements`. Not numbered like `elements`.
 - Any element of the same window at that point that neither contains the target nor is contained in it is a refusal,
   **whether it is over or under it**: Android does not tell (below). The exception are empty layers, which apps stack over the
   whole page: the element does not count if nothing in its whole branch, at the point or elsewhere, is clickable or editable, has a
-  text, description, hint or pane title, or is `unknown`.
+  text, description, hint or pane title, or is `unknown`. This is one rule for where a tap lands, where a swipe starts and
+  `expect.elements`.
 - A tap goes to the first clickable element from the target outwards. If that is not the target itself, it must be named in
   `receiver`. A clickable element inside the target at that point is a refusal.
 - `type`, `ENTER`, `BACKSPACE`: the target must be editable and the only thing with the input focus.
@@ -232,6 +233,7 @@ mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
 | Whether a container intercepts the touch, or a view reacts without saying it is clickable. `clickable` is what the app declares | The tap does something else than the element says, although every check passed and the screen stood still |
 | Which of two overlapping elements of one window is in front (Android sorts them by position, mobilecli does not pass on `getDrawingOrder()`) | Refused although the target may be on top, e.g. on a panel drawn in the page's own window, unless what overlaps is empty (above) |
 | **A picture over the target that takes taps, but is neither marked clickable nor has a description.** It looks like an empty layer | **The tap goes to that picture**, whatever it does, also a purchase button made that way. The caller sees it only afterwards. Accepted, because with every overlap refused hardly anything can be tapped |
+| **A popup made of pictures without marks and descriptions lies over the page.** It looks like an empty layer, and the page before it is still in the tree underneath, so `expect.elements` are found there and the page seems unchanged | **Tap**: goes to whatever the popup has at that point, not to the target. **Swipe**: moves something in the popup, or nothing, instead of the list. **`BACK`**: closes the popup, or leaves the page underneath, as the app decides. `type`, `ENTER` and `BACKSPACE` go to the field that has the focus. The caller sees it only in the `screen` afterwards, and there only if the popup changes what is in the tree |
 | An empty list or other view that takes touches without doing anything with them, over the target | The tap is lost; `outcome` is `done` all the same |
 | A layer that the app leaves out of its accessibility tree, draws itself, or whose node could not be read, in the page's own window | Not seen. The tap goes to that layer |
 | What changes between reading and the tap arriving (`check_ms` plus part of `act_ms`; not measured on a phone). Windows are looked at last, elements before them | A layer or moved content in the same window is missed; a window appearing after the last look too |
@@ -243,7 +245,7 @@ mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
 | A phone whose `dumpsys input` or `dumpsys accessibility` looks different, in a single line, or mobilecli falling back to `uiautomator dump` (one window) | Reading fails; nothing is sent |
 
 To check this on a real phone without deploying anything or touching the screen: `smoke/guard_probe.js` (one reading, prints
-counts and positions, nothing an app can name itself). It runs neither `adb` nor `mobilecli`, because these start or replace their
+counts and positions, nothing an app can name itself; `landing` = the place is fine, `let_through` = phone_act could tap it). It runs neither `adb` nor `mobilecli`, because these start or replace their
 servers when missing or outdated; it only talks to servers that are already up, and stops with a fixed `step` / `reason` otherwise.
 If Android's window lists are not understood (`windows_format`), it adds `formats`: which list and which
 known field, whether that is missing, moved, preceded by another one or written differently, in how many rows, and whether the
