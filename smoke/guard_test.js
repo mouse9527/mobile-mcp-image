@@ -548,7 +548,7 @@ async function probeTests() {
 	fs.writeFileSync(adbTrap, setsTrap);
 	fs.writeFileSync(path.join(home, "package.json"), JSON.stringify({ version: "1.0.21" }));
 	const LEAK = `${SECRET} ${DEV} 192.0.2.7:41234`; // in every error the fakes give
-	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词", "8899", "Buyername", "android", APP];
+	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词", "8899", "Buyername", "android", "account", "vendorSecret", APP];
 	const asked = [];
 	let w; // what is there in this case
 
@@ -641,11 +641,71 @@ async function probeTests() {
 
 	for (const [changes, reason, phone] of [[{ shellFails: true }, "focus_failed"], [{ dumpFails: true }, "tree_failed"], [{ noise: `${LEAK}\n`, }, "windows_format", { inputFormat: "unknown", over: [{ title: LEAK, rect: [0, 0, 9, 9] }] }]]) {
 		setPhone([page()], phone);
-		assert.deepStrictEqual(await probe(changes), { code: 1, ok: false, step: "read", reason });
+		const { formats, ...rest } = await probe(changes);
+		assert.deepStrictEqual([rest, !!formats], [{ code: 1, ok: false, step: "read", reason }, reason === "windows_format"]);
 	}
 	setPhone([]);
 	assert.deepStrictEqual(await probe(), { code: 1, ok: false, step: "read", reason: "tree_empty" });
 	ok("guard_probe.js: errors that carry screen texts and addresses: only step and reason are printed");
+
+	// ---- the window lists are not understood: which one, where, and how it differs
+	const changed = async (rewrite, more, roots = [page()]) => { setPhone(roots, { rewrite, ...more }); return probe(); };
+	const FOCUS_FINE = { window_manager: { values: 1, null: false, read: 1 }, dispatcher: true, same_window: true, in_list: 1, title_is_component: true, owner: "component", same_component: true };
+	let d = await changed([[", layer=0", ""]]);
+	assert.deepStrictEqual([d.ok, d.step, d.reason, d.formats.input.understood, d.formats.focus], [false, "read", "windows_format", true, FOCUS_FINE]);
+	assert.deepStrictEqual(d.formats.accessibility, { understood: false, header: true, entries: 1, recognised: 0, on_default_display: 0, focused: 0, unknown: [{ lines: 1, start: "ok", first_field: "ok",
+		stops_at: "layer", why: "missing", missing: ["layer"], bad_values: [],
+		order: ["displayId", "id", "taskId", "type", "region", "bounds", "focused", "active", "pictureInPicture", "hasParent", "isAnchored", "hasChildren"],
+		values: { displayId: "int", id: "int", taskId: "int", type: "CONSTANTS", region: "SkRegion", bounds: "Rect", focused: "bool", active: "bool" }, following: [] }] });
+	assert.deepStrictEqual([asked, state().calls.length], [["device.version"], 1], "one look at the lists, the screen's content is not read");
+
+	d = await changed([["inputConfig=", "vendorSecret=Buyername, inputConfig="]]);
+	assert.deepStrictEqual([d.reason, d.formats.accessibility.understood, d.formats.focus], ["windows_format", true, FOCUS_FINE]);
+	const { unknown: [extra, ...others], ...input } = d.formats.input;
+	assert.deepStrictEqual([input, others], [{ understood: false, state_header: true, display: { ok: true, after_the_word: ["other: : 9"] },
+		keys: { ok: true, heading: true, after_the_word: ["other: :"], entries: [{ ok: true, before_name: "other: a=9,", quoted: true, ends_with_quote: true }] },
+		display_heading: { ok: true, after_the_word: ["other: : 9"] }, windows_heading: 1, numbered: 1, with_region: 1, recognised: 0, numbered_ok: false, with_region_ok: false }, []]);
+	assert.deepStrictEqual(extra, { lines: 1, section: "Windows", numbered: true, touchableRegion: 1, stops_at: "inputConfig", why: "extra", between: ["?"], missing: [], bad_values: [],
+		order: ["id", "displayId", "?", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo.name", "applicationInfo.token", "touchableRegion", "ownerPid", "ownerUid", "dispatchingTimeout", "token", "touchOcclusionMode"],
+		values: { id: "int", displayId: "int", inputConfig: "hex", alpha: "decimal", frame: "box", "applicationInfo.name": "component", "applicationInfo.token": "hex", touchableRegion: "box", ownerPid: "int", ownerUid: "int" }, following: [] });
+
+	d = await changed([[", taskId=4, type=(\\S+), layer", ", type=$1, taskId=4, layer"], ["touchableRegion=(\\S+), ownerPid", "touchableRegion=SkRegion($1), ownerPid"]], { over: [{ title: "a", rect: [0, 0, 9, 9] }] });
+	const [a, b] = [d.formats.accessibility.unknown[0], d.formats.input.unknown];
+	assert.deepStrictEqual([a.stops_at, a.why, a.between, a.missing, a.bad_values], ["taskId", "order", ["type"], [], []], "both at once");
+	assert.deepStrictEqual(b.map((x) => [x.lines, x.stops_at, x.why, x.missing, x.bad_values, x.values.touchableRegion]), [
+		[1, "touchableRegion", "value", [], ["touchableRegion"], "other: a([9,9]*)"], [1, "touchableRegion", "value", [], ["touchableRegion"], "other: a([9,9]*)"]]);
+	console.log(`(example) ${JSON.stringify(d)}`);
+
+	d = await changed([["FocusedDisplayId: ", "FocusedDisplayId = "]]);
+	assert.deepStrictEqual([d.reason, d.formats.input.display], ["windows_format", { ok: false, after_the_word: ["other: = 9"] }]);
+	d = await changed([["\\n", "\r\n"]]);
+	assert.deepStrictEqual([d.reason, d.formats.crlf, d.formats.input.keys.ok, d.formats.input.recognised], ["windows_format", true, false, 1]);
+	// understood, but the page is not recognised: the same report comes with the reading
+	d = await changed([["(displayId=0, name=)'(1a2b3c .*)'$", "$1$2"]]);
+	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.keys.entries, d.formats.focus.same_window], [true, false, [{ ok: false, before_name: "other: a=9,", quoted: false, ends_with_quote: false }], true]);
+	d = await changed([["Display: 0$", "Display #0"]]);
+	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.display_heading], [true, false, { ok: false, after_the_word: ["other: ?9"] }]);
+	d = await changed([], { owner: "" });
+	assert.deepStrictEqual([d.ok, d.app_page, d.formats.focus], [true, false, { ...FOCUS_FINE, owner: "empty", same_component: null }]);
+	d = await changed([["^ACCESSIBILITY[^]*?(?=INPUT MANAGER)", "Permission Denial: account 8899\n"]]);
+	assert.deepStrictEqual([d.ok, d.page, d.formats.denied, d.formats.accessibility.entries, d.formats.accessibility.header], [true, null, true, 0, false]);
+	ok("guard_probe.js: window lists not understood (missing, extra, swapped field, other value, heading, line ends; one list or both): says where, reads no content");
+
+	// titles with line breaks, with fields of their own, and in place of a field that is missing (probe() checks what is printed)
+	const fake = `account=8899, displayId=0, id=5, vendorSecret=Buyername, inputConfig=${SECRET}, touchableRegion=${SECRET} 192.0.2.7:41234, layer=Buyername`;
+	d = await changed([], { over: [{ title: `${SECRET}\n${fake}`, rect: [0, 0, 9, 9], a11y: true }] });
+	assert.strictEqual(d.reason, "windows_format");
+	assert.deepStrictEqual(d.formats.accessibility.unknown.map((x) => [x.lines, x.stops_at, x.why, x.order, x.following.includes("taskId")]), [[1, "displayId", "missing", [], true]]);
+	assert.deepStrictEqual(d.formats.input.unknown.map((x) => [x.numbered, x.touchableRegion, x.stops_at, x.following.includes("ownerUid")]), [[true, 0, "id", true], [false, 2, undefined, false]]);
+	assert.deepStrictEqual([d.formats.accessibility.recognised, d.formats.input.recognised], [1, 1], "the page's own lines are understood");
+	d = await changed([[", layer=0", ""], [", inputConfig=0x0", ""]], { over: [{ title: fake, rect: [0, 0, 9, 9], a11y: true }] });
+	assert.strictEqual(d.reason, "windows_format");
+	assert.ok(d.formats.input.unknown.every((x) => x.stops_at && x.order.every((n) => typeof n === "string")));
+	for (const title of [`Window{1a2b3c u0 ${SECRET}}`, `${SECRET}\nInput Dispatcher State:\n  FocusedWindows ${SECRET}\n    displayId=0, name='${LEAK}'\n  Display ${LEAK}\n  0: name=${LEAK}, ${fake}`, `${SECRET}\nA11yWindow[${fake}`, `${SECRET}\n  A11yWindow[AccessibilityWindowInfo[title=${fake}`]) {
+		d = await changed([], { over: [{ title, rect: [0, 0, 9, 9], a11y: true }] });
+		assert.ok(d.ok || d.formats, title);
+	}
+	ok("guard_probe.js: line breaks and made-up fields in window titles: nothing of them is printed");
 	for (const x of [deviceServer, adbServer, daemon]) x.close();
 }
 

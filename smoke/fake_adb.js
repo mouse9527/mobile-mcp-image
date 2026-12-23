@@ -9,7 +9,7 @@
 // over / behind = more windows without a tree, {title, rect, touch, touchText, frameText, config, uid, hash, a11y}, a11y = the
 // accessibility service lists it too (its content just cannot be read). To disagree with that: a11yFocus = id, inputFocus = name
 // ("" = none, null = not printed), owner = the activity the focused window belongs to ("" = none; default as its title says). inputFormat = 13 | 14 | 16 (default) | "unknown"; listFormat =
-// "unknown"; anr = the windows at the time of the last ANR are printed as well
+// "unknown"; rewrite = [[expression, replacement]] = what a vendor changed in the lists; anr = the windows at the time of the last ANR are printed as well
 "use strict";
 const { withState } = require("./fake_state.js");
 const box = ([x, y, w, h]) => `[${x},${y}][${x + w},${y + h}]`;
@@ -55,7 +55,9 @@ const out = withState((st) => {
 		if (cmd === "dumpsys power") out = `  mWakefulness=${st.wake}\n  mWakefulnessChanging=false\n`;
 		else if (cmd.startsWith("dumpsys window displays")) out = `  mCurrentFocus=${st.focus ? `Window{1a2b3c u0 ${st.focus}}` : "null"}\n  mFocusedApp=ActivityRecord{4d u0 com.shop.app/.MainActivity t42}\n`
 			+ accessibility(st) + input(st);
-		else if (cmd === "input keyevent KEYCODE_WAKEUP") { if (!st.stuck) { st.wake = "Awake"; if (st.relapseMs) st.relapseAt = Date.now() + st.relapseMs; } }
+		if (st.rewrite && cmd.startsWith("dumpsys window")) out = st.rewrite.reduce((o, [a, b]) => o.replace(new RegExp(a, "gm"), b), out);
+		if (cmd.startsWith("dumpsys ")) return out;
+		if (cmd === "input keyevent KEYCODE_WAKEUP") { if (!st.stuck) { st.wake = "Awake"; if (st.relapseMs) st.relapseAt = Date.now() + st.relapseMs; } }
 		else if (cmd === "input keyevent KEYCODE_POWER") { if (!st.powerStuck) { st.wake = st.wake === "Awake" ? "Asleep" : "Awake"; st.relapseAt = 0; } }
 		else if (cmd === "input keyevent KEYCODE_VOLUME_UP") st.volUp = true;
 		else if (cmd === "input keyevent KEYCODE_VOLUME_DOWN") { if (st.volUp && !st.pocketStuck) st.pocket = false; }
