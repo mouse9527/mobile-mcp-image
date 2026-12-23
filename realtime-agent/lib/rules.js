@@ -117,6 +117,8 @@ function judgeTap(obs, p, target = "") {
 	const said = plain(norm(target));
 	if (ORDER.test(said) || CHECKOUT_ENTRY.test(said)) return no("order_intent", "模型说要点的是下单、付款或结算");
 	if (CART_WORDS.test(said) && !isCart) return no("unclear_button", "模型说是加购，落点却不是明确的「加入购物车」");
+	// two buttons on top of each other (a hidden layer still listed): which one gets the tap is not known
+	if (hits.some((e) => e.h <= 0.12 * H && ORDER.test(plain(e.t)))) return no("order_button", "落点同时压着下单类按钮");
 	if (isCart) return { ok: true, kind: "cart", text: texts[0] };
 	if (joined.length <= 20 && CART_WORDS.test(plain(joined))) return no("unclear_button", "分不清是加购还是购买");
 	if (hits.some((e) => e.h <= 0.07 * H && ORDER.test(plain(textsIn(els, e).join(""))))) return no("order_button", "落点在下单类按钮里");

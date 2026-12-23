@@ -45,6 +45,11 @@ test("the purchase bar: only exact 加入购物车 and a few plain texts", () =>
 	assert.equal(judge(bar, shop).ok, true);
 });
 
+test("加入购物车 overlapping an ordering button is refused", () => {
+	const cart = el("加入购物车", 400, 2520, 350, 90), under = el("立即购买", 380, 2510, 400, 110);
+	assert.equal(judge([under, cart], cart).rule, "order_button");
+});
+
 test("a price button at the bottom without any ordering word is refused", () => {
 	const b = el("¥19.9", 700, 2520, 400, 100);
 	assert.equal(judge([b], b).rule, "purchase_bar");
