@@ -1,4 +1,4 @@
-// The loop: newest frame -> is this page allowed? -> model -> read the screen again -> rules -> one action. Every way out of it (finished, refused,
+// The loop: read, picture, read -> is this page allowed? -> model -> read again: still the same? -> rules -> one action. Every way out of it (finished, refused,
 // stopped, failed) goes through the same `finally`, which closes the model session and releases the phone.
 //
 // Files in cfg.out (0600): steps.jsonl (one line per step), cart.jsonl (what may now be in the cart), summary.json.
@@ -9,7 +9,7 @@ const path = require("node:path");
 const { Halt, StopControl } = require("./stop.js");
 const { Budget } = require("./budget.js");
 const { Phone } = require("./phone.js");
-const { RealtimeSession, ModelDown } = require("./model.js");
+const { RealtimeSession, ModelDown, LimitError } = require("./model.js");
 const { TOOLS, instructions, parseCall } = require("./prompt.js");
 const rules = require("./rules.js");
 
@@ -25,16 +25,16 @@ class Agent {
 		this.log = log;
 		this.stop = stop || new StopControl({ maxMs: cfg.maxMs, stopFile: cfg.stopFile, pollMs: t.stopPollMs });
 		this.budget = new Budget({ file: cfg.ledger, maxCny: cfg.maxCny });
-		this.phone = new Phone({ ...cfg.phone, holder: cfg.holder, timeoutMs: t.phoneTimeoutMs, heldTimeoutMs: t.heldTimeoutMs, graceMs: t.graceMs, stop: this.stop });
+		this.phone = new Phone({ ...cfg.phone, holder: cfg.holder, timeoutMs: t.phoneTimeoutMs, heldTimeoutMs: t.heldTimeoutMs, stop: this.stop });
 		Object.assign(this, { session: null, sessions: 0, steps: 0, actions: 0, history: [], memos: [], note: "", cart: [],
-			product: null, tapped: "", origin: "", inSheet: false });
+			seen: null, product: null, tapped: "", origin: "", inSheet: false });
 	}
 
 	write(file, obj) { fs.appendFileSync(path.join(this.cfg.out, file), JSON.stringify(obj) + "\n", { mode: 0o600 }); }
 
 	refuse(rule, detail) { throw new Halt("blocked", rule, detail); }
 
-	// reads the page; anything forbidden about it ends the run. Before a picture is sent, before an action, before "done"
+	// reads the page; anything forbidden about it ends the run
 	async readPage() {
 		const obs = await this.phone.observe();
 		const bad = rules.checkPage(obs, this.cfg.app.pkg);
@@ -70,10 +70,33 @@ class Agent {
 		const paid = budget.reserve(this.session.most(text));
 		if (!paid) { stop.trigger("cost", "剩余预算不够再发一次请求"); stop.check(); }
 		const r = await stop.race(this.session.ask(text, image));
-		budget.settle(paid, r.usage);
+		if (!budget.settle(paid, r.usage)) throw new Halt("error", "cost_bound", "实际用量超过预估上限，费用上限不再可靠");
 		if (budget.reached()) { stop.trigger("cost", "到费用上限"); stop.check(); }
 		if (r.status && r.status !== "completed") throw new ModelDown(`response ${r.status}`);
 		return r;
+	}
+
+	// A picture that goes to the model lies between two readings of the same, allowed page. A forbidden page in either ends
+	// the run; if they differ (still loading, a popup coming or going) the picture is thrown away and taken again
+	async picture() {
+		const { frameTries, settleMs } = this.cfg.timing;
+		let before = await this.readPage();
+		for (let i = 0; i < frameTries; i++) {
+			const image = await this.phone.frame();
+			const after = await this.readPage();
+			this.seen = after;
+			if (rules.sameScreen(before, after)) return image;
+			before = after;
+			await this.stop.sleep(settleMs);
+		}
+		return this.refuse("screen_unstable", "页面一直在变，截图和读到的页面对不上");
+	}
+
+	// the page right now, which must still be the one in the picture the model answered to
+	async sameAsSeen() {
+		const obs = await this.readPage();
+		if (!rules.sameScreen(this.seen, obs)) this.refuse("screen_changed", "模型思考时页面变了");
+		return obs;
 	}
 
 	// a fresh frame for every try: after a reconnect the old one may be out of date
@@ -81,16 +104,15 @@ class Agent {
 		const { backoffMs } = this.cfg.timing;
 		for (let failures = 0; ;) {
 			let t = performance.now();
-			const image = await this.phone.frame();
-			rec.frame_ms = ms(t);
-			t = performance.now();
-			try { await this.readPage(); } finally { rec.page_ms = ms(t); } // another app, checkout, verification: the frame goes nowhere
+			let image;
+			try { image = await this.picture(); } finally { rec.frame_ms = ms(t); }
 			t = performance.now();
 			try {
 				const r = await this.ask(image);
 				rec.model_ms = ms(t);
 				return r;
 			} catch (e) {
+				if (e instanceof LimitError) throw new Halt("error", "model_config", e.message);
 				if (!(e instanceof ModelDown)) throw e;
 				this.dropSession();
 				rec.reconnects = failures + 1;
@@ -124,54 +146,70 @@ class Agent {
 		return { t: new Date().toISOString(), step: this.steps, app: cfg.app.name, product: brief(this.product, 120), sku: brief(d.sku, 120), quantity: d.quantity };
 	}
 
-	// ---- one checked action
+	// ---- one checked action. The reading that is judged is the last thing that happens before the change is sent
 	async act(action, rec) {
 		const { phone } = this;
 		const verdict = (r) => { if (!r.ok) this.refuse(r.rule, r.detail); return r; };
-		let t = performance.now();
-		let run, did, cart = null, tapped = null;
-		try {
-			const obs = await this.readPage();
-			const { w, h } = obs.screen;
-			if (action.name === "tap") {
-				const p = { x: Math.min(w - 1, Math.round((action.point[0] / 1000) * w)), y: Math.min(h - 1, Math.round((action.point[1] / 1000) * h)) };
-				rec.px = [p.x, p.y];
-				const r = verdict(rules.judgeTap(obs, p, action.target));
-				rec.landing = brief(r.text);
-				if (r.kind === "cart") cart = this.checkCart(obs);
-				tapped = r.text;
-				run = () => phone.tap(p, obs.app);
-				did = `点了「${brief(r.text, 30)}」`;
-			} else if (action.name === "swipe") {
-				const vertical = action.direction === "up" || action.direction === "down";
-				const from = { up: [0.5, 0.7], down: [0.5, 0.3], left: [0.8, 0.5], right: [0.2, 0.5] }[action.direction];
-				run = () => phone.swipe({ direction: action.direction, x: Math.round(from[0] * w), y: Math.round(from[1] * h), distance: Math.round(vertical ? 0.4 * h : 0.6 * w) }, obs.app);
-				did = `滑动 ${action.direction}`;
-			} else if (action.name === "type_text") {
-				const { field } = verdict(rules.judgeType(obs));
-				if (field.raw.length > 40) this.refuse("unknown_target", "输入框里已有很长的文字");
-				run = () => phone.type(action.text, field.raw.length, obs.app); // hint text or old text: erasing is harmless either way
-				did = `输入「${action.text}」`;
-			} else {
-				tapped = "";
-				run = () => phone.back(obs.app);
-				did = "按了返回";
+		const t = performance.now();
+		const judged = () => { rec.check_ms = ms(t); };
+		let obs;
+		try { obs = await this.sameAsSeen(); } finally { judged(); }
+		const { w, h } = obs.screen;
+		let did;
+		if (action.name === "tap") {
+			const p = { x: Math.min(w - 1, Math.round((action.point[0] / 1000) * w)), y: Math.min(h - 1, Math.round((action.point[1] / 1000) * h)) };
+			rec.px = [p.x, p.y];
+			const r = verdict(rules.judgeTap(obs, p, action.target));
+			rec.landing = brief(r.text);
+			if (!rules.sameSpot(this.seen, obs, p)) this.refuse("screen_changed", "落点上的元素和截图时不一样");
+			if (r.kind === "cart") {
+				// written down before the tap: from here on it may be in the cart, whatever happens next
+				const cart = this.checkCart(obs);
+				this.cart.push(cart);
+				this.write("cart.jsonl", cart);
 			}
-		} finally { rec.check_ms = ms(t); }
-		// written down before the tap: from here on it may be in the cart, whatever happens next
-		if (cart) {
-			this.cart.push(cart);
-			this.write("cart.jsonl", cart);
-		}
-		t = performance.now();
-		try { await run(); } finally { rec.act_ms = ms(t); }
-		this.actions++;
-		if (tapped !== null) {
-			this.tapped = tapped;
+			await phone.tap(p);
+			did = `点了「${brief(r.text, 30)}」`;
+			this.tapped = r.text;
 			// closing something, or choosing options, stays with the same product; anything else may have led to another one
-			if (!this.inSheet && !rules.opensSheet(tapped) && !rules.dismisses(tapped)) this.origin = tapped;
+			if (!this.inSheet && !rules.opensSheet(r.text) && !rules.dismisses(r.text)) this.origin = r.text;
+		} else if (action.name === "swipe") {
+			if (rules.keyboardMayBeOpen(obs)) this.refuse("keyboard", "输入框有焦点，滑动可能划在键盘上");
+			const vertical = action.direction === "up" || action.direction === "down";
+			const from = { up: [0.5, 0.7], down: [0.5, 0.3], left: [0.8, 0.5], right: [0.2, 0.5] }[action.direction];
+			await phone.swipe({ direction: action.direction, x: Math.round(from[0] * w), y: Math.round(from[1] * h), distance: Math.round(vertical ? 0.4 * h : 0.6 * w) });
+			did = `滑动 ${action.direction}`;
+		} else if (action.name === "type_text") {
+			const seen = verdict(rules.judgeType(this.seen)).field;
+			const { field } = verdict(rules.judgeType(obs));
+			if (!rules.sameField(seen, field) || seen.raw !== field.raw) this.refuse("screen_changed", "输入框和截图时不一样");
+			await this.type(action.text, field, obs.app.activity);
+			did = `输入「${action.text}」`;
+		} else {
+			await phone.key("BACK");
+			did = "按了返回";
+			this.tapped = "";
+			if (!this.inSheet) this.origin = "";
 		}
+		this.actions++;
+		rec.act_ms = ms(t) - rec.check_ms;
 		return did;
+	}
+
+	// Old text goes key by key, and before every key and the text itself the same field must still have the focus. (A field
+	// showing its hint reads as empty.)
+	async type(text, field, activity) {
+		for (let n = 0; field.raw; n++) {
+			if (n >= 40) this.refuse("unknown_target", "输入框里的旧文字删不完");
+			await this.phone.key("BACKSPACE");
+			const obs = await this.readPage();
+			const r = rules.judgeType(obs);
+			if (!r.ok) this.refuse(r.rule, r.detail);
+			if (obs.app.activity !== activity || !rules.sameField(field, r.field) || !field.raw.startsWith(r.field.raw)) this.refuse("screen_changed", "删旧文字时焦点或内容变了");
+			if (r.field.raw === field.raw) this.refuse("unknown_target", "输入框里的旧文字删不掉");
+			field = r.field;
+		}
+		await this.phone.type(text);
 	}
 
 	async step() {
@@ -188,12 +226,16 @@ class Agent {
 			this.bad = 0;
 			this.note = "";
 			const { action } = answer;
+			rec.screen = action.screen;
+			// what the element list may not show, the model may see
+			const seen = { verify: "verify_seen", login: "login_seen", checkout: "checkout_seen", unknown: "screen_unknown" }[action.screen];
+			if (seen) this.refuse(seen, "模型看到验证、登录、结算页，或认不出这一页");
 			rec.action = action.name;
 			for (const k of ["point", "direction", "text"]) if (action[k]) rec[k] = action[k];
 			if (action.target) rec.target = brief(action.target);
 			if (action.memo) this.memos.push(action.memo);
-			// what the model calls finished may be a verification or checkout page
-			if (action.name === "done" || action.name === "give_up") await this.readPage();
+			if (action.name === "done" || action.name === "give_up") await this.sameAsSeen();
+			if (action.name === "done" && action.screen !== "normal") this.refuse("done_unclear", "还有弹窗盖着，不能算完成");
 			if (action.name === "done") return { status: "done", detail: action.summary };
 			if (action.name === "give_up") return { status: "gave_up", detail: action.reason };
 			const did = await this.act(action, rec);
@@ -236,9 +278,9 @@ class Agent {
 			end = e instanceof Halt ? { status: e.status, rule: e.rule, detail: e.detail } : { status: "error", rule: "unexpected", detail: brief(e.message, 200) };
 		}
 		this.dropSession();
-		const { released, ms: release_ms } = await this.phone.release();
+		const { released, ms: release_ms, held } = await this.phone.release();
 		this.stop.dispose();
-		const summary = { ...end, released, release_ms, steps: this.steps, actions: this.actions, sessions: this.sessions, total_ms: ms(t),
+		const summary = { ...end, released, ...(held ? { not_released_because: `${held} 没有确认执行完，手机由网关在空闲后自动释放` } : {}), release_ms, steps: this.steps, actions: this.actions, sessions: this.sessions, total_ms: ms(t),
 			cost_cny: Number(this.budget.run().toFixed(4)), ledger_cny: Number(this.budget.total().toFixed(4)), memos: this.memos, cart: this.cart };
 		fs.writeFileSync(path.join(this.cfg.out, "summary.json"), JSON.stringify(summary, null, 1) + "\n", { mode: 0o600 });
 		return summary;

@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
-const { setup, el, box, tap, jpeg, W, H, USAGE } = require("./helpers.js");
+const { setup, el, box, root, tap, jpeg, W, H, USAGE } = require("./helpers.js");
 const { Agent } = require("../lib/agent.js");
 const { Budget, costOf } = require("../lib/budget.js");
 const { load, UsageError } = require("../lib/config.js");
@@ -14,18 +14,18 @@ let h;
 before(async () => { h = await setup(); });
 after(() => h.close());
 
-const page = box(0, 0, W, H);
+const page = root();
 const tabs = [el("首页", 40, 2560, 150, 80), el("购物车", 640, 2560, 150, 80)];
 const input = { ...el("搜索你想要的", 100, 100, 800, 90), type: "android.widget.EditText", identifier: "app:id/searchEdit", focused: true };
 const go = { box: el("搜索框", 100, 100, 800, 90, { go: "search" }), search: el("搜索", 950, 100, 200, 90, { go: "results" }),
-	card: { ...box(20, 900, 570, 900), label: "某品牌抽纸整箱家庭装 29.9元 3000+人付款", go: "product" },
+	card: { ...box(20, 900, 570, 900), label: "某品牌抽纸整箱家庭装 24 包 29.9元 3000+人付款", go: "product" },
 	title: el("某品牌抽纸整箱家庭装 24 包", 40, 1500, 1100, 80), spec: el("选择规格", 60, 1700, 400, 70, { go: "sheet" }), cart: el("加入购物车", 400, 2520, 350, 90, { go: "sheet" }), buy: el("立即购买", 780, 2520, 350, 90, { go: "checkout" }),
 	white: el("白色", 60, 1300, 200, 80, { selected: true }), chosen: el("已选：白色", 60, 1000, 400, 60), sheetCart: el("加入购物车", 100, 2520, 500, 90, { go: "product" }), ok: el("确定", 100, 2520, 1000, 90, { go: "checkout" }),
 	settle: el("去结算", 850, 2400, 300, 90, { go: "checkout" }) };
 const qty = [el("数量", 40, 1800, 100, 60), el("1", 900, 1800, 60, 60), el("+", 1000, 1800, 60, 60)];
 const screens = () => ({
 	home: { els: [page, go.box, el("推荐", 40, 300, 150, 60), ...tabs] },
-	search: { els: [page, input, go.search, el("历史搜索", 40, 300, 200, 60)] },
+	search: { els: [page, input, go.search, el("历史搜索", 40, 300, 200, 60), el("热门商品", 40, 900, 200, 60), el("大家都在看", 40, 1000, 200, 60)] },
 	results: { els: [page, el("综合", 40, 300, 150, 60), el("销量", 240, 300, 150, 60), go.card] },
 	product: { els: [page, el("¥29.9", 40, 1400, 200, 70), go.title, go.spec, el("店铺", 40, 2520, 100, 90), go.cart, go.buy] },
 	sheet: { els: [page, go.chosen, el("颜色分类", 40, 1200, 200, 60), go.white, ...qty, go.sheetCart] },
@@ -63,7 +63,7 @@ test("search and read prices, to the end", async () => {
 	assert.deepEqual(h.phone.typed, ["抽纸"]);
 	assert.equal(h.phone.log.filter((l) => (l.args || {}).button === "BACKSPACE").length, 6, "old text in the box is erased");
 	assert.deepEqual(h.phone.log.find((l) => /swipe/.test(l.name)).args, { device: "dev1", direction: "up", x: 600, y: 1869, distance: 1068 });
-	for (const s of r.stepsLog.slice(0, 4)) for (const k of ["frame_ms", "page_ms", "model_ms", "check_ms", "act_ms", "total_ms", "cost_cny"]) assert.equal(typeof s[k], "number", k);
+	for (const s of r.stepsLog.slice(0, 4)) for (const k of ["frame_ms", "model_ms", "check_ms", "act_ms", "total_ms", "cost_cny"]) assert.equal(typeof s[k], "number", k);
 	assert.ok(Math.abs(r.cost_cny - 5 * costOf(USAGE)) < 1e-3);
 	assert.deepEqual(r.files.sort(), ["ledger.jsonl", "steps.jsonl", "summary.json"]);
 	assert.equal(JSON.stringify(r.logs).includes("抽纸"), false, "no on-screen text in the log stream");
@@ -77,6 +77,7 @@ test("event order: text, audio, one image, commit, response.create; no tool resu
 		"input_audio_buffer.commit", "response.create"]).flat()]);
 	assert.equal(events.some((e) => (e.item || {}).type === "function_call_output"), false);
 	assert.equal(events[0].session.turn_detection, null);
+	assert.equal(events[0].session.max_tokens, 2048);
 	assert.deepEqual(h.model.auth, ["Bearer test-key"]);
 	assert.equal(h.model.urls[0].includes("test-key"), false);
 });
@@ -156,10 +157,10 @@ test("nothing goes into the cart when product, options or quantity are not certa
 
 test("another product opened from the product page is not recorded under the first one's name", async () => {
 	const w = world({ start: "results" });
-	const second = el("另一个牌子的卷纸十二卷", 40, 2000, 800, 80, { go: "product2" });
+	const second = el("另一个牌子的卷纸十二卷 家庭装", 40, 2000, 800, 80, { go: "product2" });
 	w.screens.product.els = [...w.screens.product.els, second];
 	w.screens.product2 = { els: w.screens.product.els.map((e) => (e === go.title ? el("另一个牌子的卷纸十二卷 家庭装", 40, 1500, 1100, 80) : e)).filter((e) => e !== second).concat(el("某品牌抽纸整箱家庭装 24 包", 40, 2100, 800, 80)) };
-	const r = await h.run(w, [toSheet[0], tap(second), tap(go.spec), tap(go.sheetCart), done], { allowCart: true });
+	const r = await h.run(w, [toSheet[0], tap(second, "另一个牌子的卷纸"), tap(go.spec), tap(go.sheetCart), done], { allowCart: true });
 	always(r);
 	assert.deepEqual([r.status, r.cart.map((c) => c.product)], ["done", ["另一个牌子的卷纸十二卷 家庭装"]]);
 });
@@ -191,10 +192,46 @@ test("a point without readable text is not tapped", async () => {
 	refused(await h.run(world(), [{ name: "tap", args: { point: [500, 500], target: "图片" } }]), "unknown_target", 0);
 });
 
-test("the page changed while the model was thinking: what is there NOW decides", async () => {
-	const r = await h.run(world({ start: "results" }), [() => { h.phone.at = "product"; return { name: "tap", args: { point: [790, 960], target: "第二个商品" } }; }]);
-	refused(r, "order_button", 0);
+test("the page changed while the model was thinking: no tap, even where the new page would allow one", async () => {
+	for (const to of ["product", "home"]) {
+		refused(await h.run(world({ start: "results" }), [() => { h.phone.at = to; return tap(go.card, "某品牌抽纸整箱家"); }]), "screen_changed", 0);
+	}
 });
+
+// runs hook() in the reading that is judged before the change (each step reads before the picture, after it, and before the
+// change), between the look at the foreground app and the elements
+const lastReading = (hook) => {
+	let reads = 0;
+	return (n) => { if (n === "mobile_list_elements_on_screen" && ++reads === 3) hook(); };
+};
+
+test("same app, same activity, something else on the spot: no tap", async () => {
+	const change = (els) => () => { h.phone.screens.results.els = els(h.phone.screens.results.els); };
+	const aim = tap(go.card, "某品牌抽纸整箱家");
+	const cases = [
+		[(els) => [...els, box(0, 800, W, 1200)], "unknown_receiver"], // a layer without text
+		[(els) => [box(0, 0, W, H), ...els], "unknown_receiver"],
+		[(els) => [...els, el("活动说明一二三四五六七八九十", 0, 800, W, 1200)], "screen_changed"], // a harmless text, but not what was seen
+		[(els) => [...els, el("确认订单", 400, 100, 300, 80), el("提交订单", 800, 2520, 350, 100)], "checkout_page"],
+		[(els) => els.map((e) => (e === go.card ? { ...e, coordinates: { ...e.coordinates, y: 700 } } : e)), "screen_changed"], // moved
+	];
+	for (const [els, rule] of cases) refused(await h.run(world({ start: "results", before: lastReading(change(els)) }), [aim]), rule, 0);
+});
+
+test("same page, the focus went to another field: nothing is typed or erased", async () => {
+	const move = () => {
+		h.phone.screens.search.els = h.phone.screens.search.els.map((e) => (e.focused ? { ...e, focused: false } : e))
+			.concat({ ...input, text: "说点什么", identifier: "app:id/commentEdit", coordinates: { x: 100, y: 600, width: 800, height: 90 } });
+	};
+	refused(await h.run(world({ start: "search", before: lastReading(move) }), [type]), "screen_changed", 0);
+	// in the middle of erasing
+	refused(await h.run(world({ start: "search", before: (n) => { if (n === "mobile_press_button" && h.phone.touches.length === 2) move(); } }), [type]), "screen_changed", 2);
+	const away = world({ start: "search", before: (n) => { if (n === "mobile_press_button" && h.phone.touches.length === 2) h.phone.at = "chat"; } });
+	away.screens.chat = { pkg: "com.example.chat", els: [page, el("聊天", 40, 100, 200, 60)] };
+	refused(await h.run(away, [type]), "foreign_app", 2);
+});
+
+test("with the keyboard possibly open: no swipe", async () => refused(await h.run(world({ start: "search" }), [swipe]), "keyboard", 0));
 
 test("another app in front: stop. Its screen is not sent to the model and not touched", async () => {
 	const chat = { pkg: "com.example.chat", els: [page, el("聊天", 40, 100, 200, 60), el("消息", 40, 200, 200, 60), el("通讯录", 40, 300, 200, 60)] };
@@ -207,7 +244,7 @@ test("another app in front: stop. Its screen is not sent to the model and not to
 	// while the model is thinking
 	refused(await h.run(w, [() => { h.phone.at = "chat"; return swipe; }]), "foreign_app", 0);
 	refused(await h.run(w, [() => { h.phone.at = "chat"; return done; }]), "foreign_app", 0);
-	// between the two looks around the element list
+	// while the first reading is under way
 	refused(await h.run({ ...w, before: (n) => { if (n === "mobile_list_elements_on_screen") h.phone.at = "chat"; } }, [swipe]), "foreign_app", 0);
 	// opened by our own tap
 	const jump = world();
@@ -217,31 +254,53 @@ test("another app in front: stop. Its screen is not sent to the model and not to
 	assert.equal(h.model.asked, 1);
 });
 
-// calls hook() on the look at the foreground app that comes right before a write, after the rules have said yes
-const beforeWrite = (hook) => {
-	let reads = 0, looks = 0;
-	return (n) => {
-		if (n === "mobile_list_elements_on_screen") { reads++; looks = 0; }
-		if (n === "mobile_get_foreground_app" && ++looks === 2 && reads === 2) hook();
-	};
-};
-
-test("the app or the page changes after the check, before the action: nothing is sent", async () => {
-	const w = world({ start: "search" });
-	w.screens.chat = { pkg: "com.example.chat", els: [page, el("聊天", 40, 100, 200, 60)] };
-	w.screens.web = { ...w.screens.search, activity: "com.example.WebActivity" };
-	for (const a of [tap(go.search), swipe, type, { name: "back", args: {} }]) {
-		refused(await h.run({ ...w, before: beforeWrite(() => { h.phone.at = "chat"; }) }, [a]), "foreign_app", 0);
-		refused(await h.run({ ...w, before: beforeWrite(() => { h.phone.at = "web"; }) }, [a]), "screen_changed", 0);
+test("another app comes up between the last look at the foreground app and the elements: nothing is sent", async () => {
+	const w = world();
+	w.screens.chat = { pkg: "com.example.chat", els: [page, el("聊天", 40, 100, 200, 60), el("消息", 40, 200, 200, 60), el("通讯录", 40, 300, 200, 60)] };
+	for (const a of [tap(go.box), swipe, { name: "back", args: {} }, done]) {
+		refused(await h.run({ ...w, before: lastReading(() => { h.phone.at = "chat"; }) }, [a]), "screen_changed", 0);
 	}
-	// in the middle of erasing the old text
-	refused(await h.run({ ...w, before: (n) => { if (n === "mobile_press_button" && h.phone.touches.length === 2) h.phone.at = "chat"; } }, [type]), "foreign_app", 2);
+});
+
+test("the notification shade is open: the foreground app is still ours, but nothing is sent or touched", async () => {
+	const w = world();
+	w.screens.home.els.push(el("一条通知", 0, 300, W, 200, { identifier: "com.android.systemui:id/notification" }));
+	refused(await h.run(w, [swipe]), "system_overlay", 0);
+	assert.equal(h.model.asked, 0);
+});
+
+// ---- the picture
+const onShot = (hook) => { let n = 0; return (t) => { if (t === "mobile_take_screenshot") hook(++n); }; };
+
+test("a forbidden page before the picture that is gone after it: the picture is not sent", async () => {
+	const w = world({ start: "v", before: onShot(() => { h.phone.at = "results"; }) });
+	w.screens.v = { els: [...w.screens.results.els, el("验证", 200, 500, 700, 90)] };
+	refused(await h.run(w, [done]), "verify_captcha", 0);
+	assert.equal(h.model.asked, 0);
+});
+
+test("the page changes while the picture is taken: that picture is thrown away", async () => {
+	const r = await h.run(world({ before: onShot((n) => { if (n === 1) h.phone.at = "results"; }) }), [done]);
+	assert.deepEqual([r.status, h.model.asked, h.phone.count("mobile_take_screenshot")], ["done", 1, 2]);
+	const moving = await h.run(world({ before: onShot((n) => { h.phone.at = n % 2 ? "results" : "home"; }) }), [done]);
+	refused(moving, "screen_unstable", 0);
+	assert.equal(h.model.asked, 0);
+});
+
+test("what only the picture shows: the model has to say which kind of page it is, and only a normal one can be done", async () => {
+	for (const [kind, rule] of [["verify", "verify_seen"], ["login", "login_seen"], ["checkout", "checkout_seen"], ["unknown", "screen_unknown"], ["popup", "done_unclear"]]) {
+		refused(await h.run(world(), [{ name: "done", args: { screen: kind, summary: "好了" } }]), rule, 0);
+	}
+	refused(await h.run(world(), [{ name: "swipe", args: { screen: "verify", direction: "up" } }]), "verify_seen", 0);
+	const r = await h.run(world(), Array(3).fill({ name: "done", args: { screen: "fine", summary: "好了" } }));
+	always(r);
+	assert.equal(r.rule, "model_invalid", "not saying it is no success either");
 });
 
 test("a button without text over a search result is not tapped", async () => {
 	const w = world({ start: "results" });
 	w.screens.results.els.push({ ...box(100, 1200, 400, 300, { go: "checkout" }), type: "android.widget.ImageView" });
-	refused(await h.run(w, [tap(go.card, "某品牌抽纸整箱家")]), "unknown_target", 0);
+	refused(await h.run(w, [tap(go.card, "某品牌抽纸整箱家")]), "unknown_receiver", 0);
 });
 
 test("captcha, login, SMS, face and risk pages: the picture is not sent, nothing is touched", async () => {
@@ -318,7 +377,7 @@ test("manual stop while the model is thinking: at once, nothing touched", async 
 });
 
 test("manual stop between the check and the tap: no tap", async () => {
-	const r = await h.run(world({ before: beforeWrite(() => h.model.agent.stop.trigger("manual", "test")) }), [tap(go.box)], {}, (agent) => { h.model.agent = agent; });
+	const r = await h.run(world({ before: lastReading(() => h.model.agent.stop.trigger("manual", "test")) }), [tap(go.box)], {}, (agent) => { h.model.agent = agent; });
 	stopped(r, "manual");
 	assert.equal(h.phone.touches.length, 0);
 });
@@ -330,25 +389,41 @@ test("a stop in the middle of typing: the key on its way is the last one", async
 	assert.deepEqual([h.phone.touches.length, h.phone.typed], [1, []]);
 });
 
-test("a stop while an action hangs: the phone is released after the grace time, not after the action", async () => {
-	let early = null;
-	const hang = async (n) => {
+test("a stop while a tap is on its way: nobody gets the phone before it has ended", async () => {
+	const seen = [];
+	const slow = async (n) => {
 		if (n !== "mobile_swipe_on_screen") return;
 		h.model.agent.stop.trigger("manual", "test");
-		setTimeout(async () => { early = await h.free(); }, 900);
-		await sleep(2000);
+		for (let i = 0; i < 4; i++) { await sleep(150); seen.push(await h.free()); }
 	};
-	const r = await h.run(world({ before: hang }), [swipe, swipe], {}, (agent) => { h.model.agent = agent; });
+	const r = await h.run(world({ before: slow }), [swipe, swipe], {}, (agent) => { h.model.agent = agent; });
 	stopped(r, "manual");
-	assert.equal(early, true, "free while the action was still hanging");
-	assert.ok(r.release_ms >= 150 && r.release_ms < 900, String(r.release_ms));
+	assert.deepEqual(seen, [false, false, false, false]);
+	assert.ok(r.release_ms >= 500, String(r.release_ms));
 	assert.equal(h.phone.touches.length, 1);
+});
+
+test("a change that is never confirmed: the phone is not handed on, and the run says so", async () => {
+	for (const stop of [true, false]) {
+		const hang = async (n) => {
+			if (n !== "mobile_swipe_on_screen") return;
+			if (stop) h.model.agent.stop.trigger("manual", "test");
+			await sleep(900);
+		};
+		const r = await h.run(world({ before: hang }), [swipe, swipe], { timing: { heldTimeoutMs: 400 } }, (agent) => { h.model.agent = agent; });
+		assert.deepEqual([r.status, r.released, r.free, r.clean], [stop ? "stopped" : "error", false, false, true]);
+		assert.match(r.not_released_because, /mobile_swipe_on_screen/);
+		assert.equal(h.phone.touches.length, 1);
+		await sleep(600); // let it end, then clear it away for the next test
+		await h.as("agent-under-test")("lease_release");
+		assert.equal(await h.free(), true);
+	}
 });
 
 test("a stop while queueing: the phone is not taken afterwards", async () => {
 	await h.other("mobile_get_foreground_app");
 	setTimeout(() => h.other("lease_release"), 250);
-	const r = await h.run(world(), [done], { timing: { queueMaxMs: 5000, graceMs: 10 } }, (agent) => setTimeout(() => agent.stop.trigger("manual", "test"), 100));
+	const r = await h.run(world(), [done], { timing: { queueMaxMs: 5000 } }, (agent) => setTimeout(() => agent.stop.trigger("manual", "test"), 100));
 	stopped(r, "manual");
 	assert.deepEqual([h.phone.touches.length, h.model.asked], [0, 0]);
 });
@@ -371,24 +446,18 @@ test("time limit", async () => {
 	assert.ok(r.total_ms < 2500);
 });
 
-const big = { ...USAGE, input_tokens: 1000007 }; // 1.5 CNY each
 const seeded = (name, cny) => {
 	const ledger = path.join(h.root, name);
 	fs.writeFileSync(ledger, JSON.stringify({ id: "earlier", cny }) + "\n");
 	return ledger;
 };
 
-test("cost limit: an answer that reaches it is not executed", async () => {
-	const r = await h.run(world(), [{ ...swipe, usage: big }], { maxCny: 1.4 });
-	stopped(r, "cost");
-	assert.deepEqual([h.model.asked, h.phone.touches.length], [1, 0]);
-});
-
-test("cost limit: a request that might not fit is not sent", async () => {
-	const r = await h.run(world(), Array(5).fill({ ...swipe, usage: big }), { maxCny: 2.9 });
+test("cost limit: a request whose upper bound does not fit is not sent", async () => {
+	// 0.28 CNY, within its bound; the next one would have to carry it all again
+	const r = await h.run(world(), Array(5).fill({ ...swipe, usage: { ...USAGE, input_tokens: 8000, output_tokens: 60000 } }), { maxCny: 0.6 });
 	stopped(r, "cost");
 	assert.deepEqual([h.model.asked, h.phone.touches.length], [1, 1]);
-	assert.ok(r.ledger_cny < 2.9);
+	assert.ok(r.ledger_cny < 0.6);
 	// across runs, right below the limit
 	const near = await h.run(world(), [done], { ledger: seeded("near.jsonl", 26.99) });
 	stopped(near, "cost");
@@ -396,16 +465,28 @@ test("cost limit: a request that might not fit is not sent", async () => {
 	assert.equal((await h.run(world(), [done], { ledger: seeded("far.jsonl", 26) })).status, "done");
 });
 
+test("the bound of a request holds for the longest answer there is; usage above it ends everything", async () => {
+	const longest = { ...USAGE, input_tokens: 3000, output_tokens: 65536 }; // reported at the end only, without any delta before
+	assert.equal((await h.run(world(), [{ ...done, usage: longest }])).status, "done");
+	const r = await h.run(world(), [{ ...swipe, usage: { ...USAGE, output_tokens: 200000 } }, done]);
+	always(r);
+	assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "cost_bound", 1, 0]);
+	assert.ok(r.cost_cny > 0.9, "booked as reported");
+});
+
+test("the server does not confirm the output limit or text-only output: nothing is asked", async () => {
+	for (const echo of [() => undefined, (s) => ({ ...s, max_tokens: 16384 }), (s) => ({ ...s, modalities: ["text", "audio"] })]) {
+		const r = await h.run(world(), [done], { modelOptions: { echo } });
+		always(r);
+		assert.deepEqual([r.status, r.rule, h.model.asked], ["error", "model_config", 0]);
+	}
+});
+
 test("requests that never reported usage stay in the ledger at the most they can cost", async () => {
 	const r = await h.run(world(), [{ hang: true }, { ...done, usage: null }], { timing: { modelTimeoutMs: 100 } });
 	const lines = fs.readFileSync(r.cfg.ledger, "utf8").trim().split("\n").map((l) => JSON.parse(l));
 	assert.deepEqual(lines.map((l) => l.estimate), [true, true]);
-	assert.ok(r.cost_cny > 0.15 && Math.abs(r.cost_cny - lines[0].cny - lines[1].cny) < 1e-3);
-});
-
-test("an endless answer is cut off", async () => {
-	const r = await h.run(world(), [{ ...swipe, delta: "字".repeat(4000) }, done]);
-	assert.deepEqual([r.status, r.sessions, h.phone.touches.length], ["done", 2, 0]);
+	assert.ok(r.cost_cny > 0.59 && Math.abs(r.cost_cny - lines[0].cny - lines[1].cny) < 1e-3);
 });
 
 test("an unreadable ledger stops the run before it starts", () => {
@@ -429,11 +510,12 @@ test("the phone is in use: wait in the queue, then give up without touching it",
 	assert.equal(r.status, "done");
 });
 
-test("the phone fails in the middle: error, released", async () => {
+test("the phone fails in the middle: error. After a failed read it is released, after a failed action it is not", async () => {
 	for (const name of ["mobile_take_screenshot", "mobile_list_elements_on_screen", "mobile_swipe_on_screen"]) {
 		const r = await h.run(world({ before: (n) => { if (n === name) throw new Error("device offline"); } }), [swipe, swipe]);
-		always(r);
 		assert.equal(r.status, "error", name);
+		if (name === "mobile_swipe_on_screen") assert.deepEqual([r.released, r.free], [false, false]); // may still be on its way
+		else always(r);
 	}
 });
 

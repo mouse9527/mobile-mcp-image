@@ -2,13 +2,13 @@
 "use strict";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { checkPage, checkApp, judgeTap, judgeType, cartDetails, productTitle } = require("../lib/rules.js");
+const { checkPage, checkApp, sameScreen, sameSpot, judgeTap, judgeType, cartDetails, productTitle } = require("../lib/rules.js");
 const { parseElements } = require("../lib/phone.js");
-const { el, box, W, H, TAOBAO } = require("./helpers.js");
+const { el, box, root, W, H, TAOBAO } = require("./helpers.js");
 
 const obs = (els, app = {}) => ({ app: { pkg: TAOBAO, activity: "com.example.Main", ...app }, els: parseElements(JSON.stringify(els)), screen: { w: W, h: H } });
 const at = (e) => ({ x: e.coordinates.x + Math.floor(e.coordinates.width / 2), y: e.coordinates.y + Math.floor(e.coordinates.height / 2) });
-const page = box(0, 0, W, H);
+const page = root();
 const filler = [el("全部宝贝", 40, 200, 200, 60), el("商品参数说明", 40, 300, 300, 60), el("店铺推荐", 40, 400, 200, 60)];
 // the model names what it sees; by default the very text of the element
 const judge = (els, e, target = e.text || e.label) => judgeTap(obs([page, ...filler, ...els]), at(e), target);
@@ -30,7 +30,7 @@ test("ordering words in the label, or split over several texts, count too", () =
 	assert.equal(judge([icon], icon).rule, "order_button");
 	const btn = box(700, 1200, 400, 130), a = el("立即", 720, 1230, 80, 60), b = el("购买", 810, 1230, 80, 60);
 	assert.equal(judge([btn, a, b], a).rule, "order_button");
-	assert.equal(judge([btn, a, b], btn).rule, "unknown_target", "between the two texts");
+	assert.equal(judge([btn, a, b], btn).rule, "order_button", "between the two texts");
 });
 
 test("a harmless text inside an ordering button is refused", () => {
@@ -84,35 +84,58 @@ test("outside the approved scope: coupons, address, settings, cart cleaning, peo
 
 test("nothing readable under the point: refused", () => {
 	const img = { ...box(300, 900, 500, 300), type: "android.widget.ImageView" };
-	assert.equal(judge([img], img).rule, "unknown_target");
+	assert.equal(judge([img], img, "图片").rule, "unknown_target");
 	assert.equal(judgeTap(obs([]), { x: 5, y: 5 }).rule, "unknown_target");
 	const card = { ...box(20, 900, 570, 900), label: "某品牌抽纸整箱家庭装 29.9元 包邮" }, pic = { ...box(40, 920, 530, 530), type: "android.widget.ImageView" };
-	assert.equal(judge([card, pic], pic, "某品牌抽纸整箱").rule, "unknown_target", "the text of the box around it is not borrowed");
+	assert.equal(judge([card, pic], pic, "某品牌抽纸整箱").rule, "unknown_receiver", "the text of the box around it is not borrowed");
 });
 
-test("a button without text lying over a product card is not tapped, whatever its size, type or place in the list", () => {
-	const card = box(20, 900, 570, 900), title = el("某品牌抽纸整箱家庭装", 40, 1480, 520, 110);
-	const over = (x, y, w, h, type) => ({ ...box(x, y, w, h), type });
-	for (const type of ["android.widget.ImageView", "android.widget.Button", "android.view.ViewGroup"]) {
-		const small = over(200, 1500, 200, 70, type), big = over(0, 1400, 1200, 300, type);
-		assert.equal(judge([card, title, small], title).rule, "unknown_target", `${type} small`);
-		assert.equal(judge([small, card, title], title).rule, "unknown_target", `${type} small, listed first`);
-		assert.equal(judge([card, title, big], title).rule, "overlapping_target", `${type} big`);
+test("an element without text on the spot stops the tap, whatever its size, type, id or place in the list", () => {
+	const title = el("某品牌抽纸整箱家庭装", 40, 1480, 520, 110);
+	assert.equal(judge([title], title).ok, true);
+	for (const type of ["android.widget.ImageView", "android.widget.Button", "android.view.ViewGroup", "android.widget.FrameLayout", "android.view.View"]) {
+		for (const id of [undefined, "app:id/layer"]) {
+			for (const [x, y, w, h] of [[200, 1500, 200, 70], [40, 1480, 520, 110], [30, 1470, 540, 130], [0, 1400, 1200, 300], [0, 0, W, H]]) {
+				const layer = { ...box(x, y, w, h), type, identifier: id };
+				// a transparent one: the model still sees and copies the title under it. That does not help
+				assert.equal(judge([title, layer], title).rule, "unknown_receiver", `${type} ${id} ${w}x${h} after`);
+				assert.equal(judge([layer, title], title).rule, "unknown_receiver", `${type} ${id} ${w}x${h} before, like a container`);
+			}
+		}
 	}
-	assert.equal(judge([card, over(0, 1400, 1200, 300, "android.widget.Button"), title], title).rule, "overlapping_target", "listed before the title");
-	assert.equal(judge([over(0, 1400, 1200, 300, "android.view.ViewGroup"), el("别处", 40, 2000, 200, 60), title], title).rule, "overlapping_target", "not a container of what follows it");
-	// a text of another layer on the same spot
-	assert.equal(judge([card, title, el("新人专享活动说明第一条第二条", 0, 1400, 1200, 300)], title).rule, "overlapping_target");
-	// listed exactly like a container: only the picture tells, and the model does not see the title there
-	const like = over(30, 1470, 540, 130, "android.view.ViewGroup");
-	for (const seen of ["确定按钮", "圆形图标", "", "红色按钮"]) assert.equal(judge([card, like, title], title, seen).ok, false, seen);
-	assert.equal(judge([card, like, title], title, "某品牌抽纸整箱").ok, true);
-	assert.equal(judge([card, title], title, "白色的抽纸").rule, "target_mismatch");
+});
+
+test("only scrolling containers and window frames, and only with an id, may lie there without text", () => {
+	const title = el("某品牌抽纸整箱家庭装", 40, 1480, 520, 110);
+	const list = (identifier) => ({ ...box(0, 300, W, 2000), type: "androidx.recyclerview.widget.RecyclerView", identifier });
+	assert.equal(judge([list("app:id/list"), title], title).ok, true);
+	assert.equal(judge([list(undefined), title], title).rule, "unknown_receiver", "without an id it is listed for being clickable");
+	assert.equal(judge([{ ...box(0, 0, W, H), identifier: "app:id/mask" }, title], title).rule, "unknown_receiver");
+});
+
+test("every text on the spot is judged, not only the smallest", () => {
+	const title = el("某品牌抽纸整箱家庭装", 40, 1480, 520, 110);
+	const over = (text, h = 300) => ({ ...box(0, 1400, 1200, h), label: text });
+	assert.equal(judge([title, over("新人专享活动说明第一条第二条")], title).ok, true, "whichever gets the tap is harmless");
+	assert.equal(judge([title, over("确定")], title).rule, "unclear_button");
+	assert.equal(judge([title, over("立即领取")], title).rule, "out_of_scope");
+	assert.equal(judge([title, over("去结算")], title).rule, "checkout_entry");
+	assert.equal(judge([title, over("立即购买", 900)], title).rule, "order_button");
+	assert.equal(judge([title, { ...over("设备连接"), identifier: "com.android.systemui:id/panel" }], title).rule, "system_overlay");
+	const cart = el("加入购物车", 400, 1500, 350, 90);
+	assert.equal(judge([cart, over("新人专享活动说明第一条第二条")], cart).rule, "unclear_button");
+	assert.equal(judge([title], title, "白色的抽纸").rule, "target_mismatch");
+});
+
+test("the keyboard is not in the list: with a focused field the lower part of the screen is not tapped", () => {
+	const field = { ...el("纸巾", 100, 100, 800, 90), type: "android.widget.EditText", focused: true }, low = el("热门商品", 40, 1900, 300, 80), top = el("搜索", 950, 100, 150, 90);
+	assert.equal(judge([field, low, top], low).rule, "keyboard");
+	assert.equal(judge([field, low, top], top).ok, true);
 });
 
 test("a harmless text next to a confirm text in one button is refused", () => {
 	const btn = box(400, 1200, 400, 130), a = el("白色大号", 420, 1210, 200, 50), b = el("确定", 420, 1270, 200, 50);
-	assert.equal(judge([btn, a, b], a).rule, "unclear_button");
+	assert.equal(judge([btn, a, b], a).ok, false);
 	const tall = { ...box(400, 1200, 400, 300), label: "确定" };
 	assert.equal(judge([tall, a], a).rule, "unclear_button", "the box itself says 确定");
 });
@@ -130,7 +153,7 @@ test("search results: cards, titles, tabs, options and closing a popup are allow
 	const card = { ...box(20, 900, 570, 900), label };
 	assert.equal(judge([card], card, "官方正品抽纸家用").ok, true, "sales figure and marketing tag on a card");
 	assert.equal(judge([card], card, "先用后付").rule, "order_intent", "but not when the model aims at the tag");
-	const holder = box(20, 900, 570, 900), title = el("官方正品抽纸家用实惠装整箱免安装", 40, 1480, 520, 110), tag = el("先用后付", 40, 1620, 160, 40);
+	const holder = { ...box(20, 900, 570, 900), type: "androidx.recyclerview.widget.RecyclerView", identifier: "app:id/list" }, title = el("官方正品抽纸家用实惠装整箱免安装", 40, 1480, 520, 110), tag = el("先用后付", 40, 1620, 160, 40);
 	assert.equal(judge([holder, title, tag], title).ok, true);
 	assert.equal(judge([holder, title, tag], tag).rule, "order_button", "the tag itself is not tapped");
 	const cardWithButton = { ...box(20, 900, 570, 900), label: `${label} 立即购买` };
@@ -162,6 +185,34 @@ test("a verification page with hardly any text is still recognised; an unreadabl
 	assert.equal(checkPage(obs([page, el("首页", 0, 2600, 200, 60)]), TAOBAO).rule, "page_unreadable");
 });
 
+test("system windows over the app, unreadable web content and large pictures over texts stop everything", () => {
+	const rule = (...els) => (checkPage(obs([page, ...filler, ...els]), TAOBAO) || {}).rule;
+	const sys = (y, h) => ({ ...el("系统更新", 0, y, W, h), identifier: "com.android.systemui:id/x" });
+	assert.equal(rule(sys(0, 100), sys(2560, 110)), undefined, "status and navigation bar");
+	assert.equal(rule(sys(0, 1500)), "system_overlay");
+	assert.equal(rule(sys(120, 200)), "system_overlay", "heads-up notification");
+	assert.equal(rule({ ...box(200, 900, 800, 700), identifier: "com.miui.securitycenter:id/dialog" }), "system_overlay");
+	const web = { ...box(100, 800, 1000, 900), type: "android.webkit.WebView" };
+	assert.equal(rule(web), "page_unreadable");
+	assert.equal(rule(web, el("商品介绍", 120, 820, 300, 60)), undefined);
+	const pic = (y, h) => ({ ...box(0, y, W, h), type: "android.widget.ImageView", identifier: "app:id/pic" });
+	assert.equal(rule(pic(150, 900)), "page_unreadable", "covers the texts of the page");
+	assert.equal(rule(pic(600, 900)), undefined, "a product picture");
+});
+
+test("same screen, same spot", () => {
+	const o = (...els) => obs([page, ...filler, ...els]);
+	const title = el("标题", 40, 600, 300, 60), clock = (t) => el(t, 40, 700, 300, 60);
+	const a = o(title, clock("00:59"));
+	assert.equal(sameScreen(a, o(title, clock("00:58"))), true, "a countdown");
+	assert.equal(sameScreen(a, { ...a, app: { pkg: TAOBAO, activity: "other" } }), false);
+	assert.equal(sameScreen(a, obs([page, el("聊天", 0, 0, 90, 90), el("通讯录", 0, 100, 90, 90)])), false);
+	const p = { x: 100, y: 620 };
+	assert.equal(sameSpot(a, o(title), p), true, "changes elsewhere do not matter");
+	assert.equal(sameSpot(a, o(el("标题", 40, 610, 300, 60)), p), false, "moved");
+	assert.equal(sameSpot(a, o(title, box(0, 500, W, 300)), p), false, "something came over it");
+});
+
 test("foreground app and activity", () => {
 	assert.equal(checkApp({ pkg: TAOBAO, activity: "com.example.Main" }, TAOBAO), null);
 	assert.equal(checkApp({ pkg: "com.example.chat", activity: "x" }, TAOBAO).rule, "foreign_app");
@@ -191,11 +242,15 @@ test("cart details: missing or not unique means not known", () => {
 	assert.equal(d(sheet[1], sheet[2], { ...el("白色", 40, 1000, 100, 60), selected: true }).sku, null, "a selected tab or option alone is no proof");
 });
 
-test("product title: only the text that begins like the tapped search result", () => {
+test("product title: one element whose whole text is what the tapped search result begins with", () => {
 	const slogan = el("全场满减叠加补贴退货包运费假一赔十正品保障放心购", 40, 1300, 1100, 60), title = el("某品牌抽纸整箱家庭装 24 包", 40, 1500, 1100, 80);
 	const got = (tapped, ...els) => productTitle(obs([page, ...filler, ...els]), tapped);
-	assert.equal(got("某品牌抽纸整箱家庭装 29.9元", slogan, title), "某品牌抽纸整箱家庭装 24 包");
-	assert.equal(got("某品牌抽纸整箱家庭装 29.9元", slogan), null);
-	assert.equal(got("某品牌抽纸整箱家庭装 全场满减叠加补贴退货包运费", slogan, title), null, "two candidates");
+	const card = "某品牌抽纸整箱家庭装 24 包 29.9元 全场满减叠加补贴退货包运费假一赔十正品保障放心购";
+	assert.equal(got(card, slogan, title), "某品牌抽纸整箱家庭装 24 包");
+	assert.equal(got(card, slogan), null, "a slogan printed in both places is not the title");
+	assert.equal(got(card, title, el("某品牌抽纸整箱家庭装 24 包 加厚升级款 买一送一", 40, 2000, 500, 80)), null, "a longer recommended product with the same beginning");
+	assert.equal(got(card, title, el("某品牌抽纸整箱家庭装 12 包", 40, 2000, 500, 80)), null, "a similar one");
+	assert.equal(got(card, title, { ...title, coordinates: { x: 40, y: 2000, width: 500, height: 80 } }), null, "the same text twice");
+	assert.equal(got(card, el("某品牌抽纸整箱家庭装 加厚升级款", 40, 2000, 500, 80)), null, "worded differently");
 	assert.equal(got("", slogan, title), null);
 });

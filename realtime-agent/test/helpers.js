@@ -18,6 +18,8 @@ const listen = (srv) => new Promise((r) => srv.listen(0, "127.0.0.1", () => r(sr
 // one element as mobile-mcp prints it with format=json; `go` (screen name or function) is what a tap on it does
 const el = (text, x, y, w, h, extra = {}) => ({ type: "android.widget.TextView", text, coordinates: { x, y, width: w, height: h }, ...extra });
 const box = (x, y, w, h, extra = {}) => ({ type: "android.view.ViewGroup", coordinates: { x, y, width: w, height: h }, ...extra });
+// the window's own frame: lies under everything, has an id, takes no taps
+const root = () => ({ ...box(0, 0, W, H), type: "android.widget.FrameLayout", identifier: "android:id/content" });
 const center = (e) => [Math.round(((e.coordinates.x + e.coordinates.width / 2) / W) * 1000), Math.round(((e.coordinates.y + e.coordinates.height / 2) / H) * 1000)];
 
 function jpeg(w = 532, h = 1184, bytes = 3000) {
@@ -37,6 +39,11 @@ class FakePhone {
 	count(name) { return this.log.filter((l) => l.name === name).length; }
 	get touches() { return this.log.filter((l) => /click|swipe|type_keys|press_button/.test(l.name)); }
 
+	edit(f) {
+		const s = this.screen, i = s.els.findIndex((e) => e.focused);
+		if (i >= 0) s.els[i] = { ...s.els[i], text: f(s.els[i].text) };
+	}
+
 	async tool(name, args) {
 		this.log.push({ name, args });
 		await this.before(name, args);
@@ -54,8 +61,13 @@ class FakePhone {
 				if (typeof go === "function") go(this); else if (go) this.at = go;
 				return `Clicked on screen at coordinates: ${args.x}, ${args.y}`;
 			}
-			case "mobile_type_keys": this.typed.push(args.text); return `Typed text: ${args.text}`;
-			case "mobile_press_button": return `Pressed the button: ${args.button}`;
+			case "mobile_type_keys":
+				this.typed.push(args.text);
+				this.edit((t) => t + args.text);
+				return `Typed text: ${args.text}`;
+			case "mobile_press_button":
+				if (args.button === "BACKSPACE") this.edit((t) => t.slice(0, -1));
+				return `Pressed the button: ${args.button}`;
 			case "mobile_swipe_on_screen": return `Swiped ${args.direction}`;
 			default: throw new Error(`unknown tool ${name}`);
 		}
@@ -124,12 +136,13 @@ const USAGE = { input_tokens: 1000, output_tokens: 30, total_tokens: 1030, input
 
 // script: one entry per response.create, in order over all sessions:
 //   {name, args} a call | {raw} a call with these literal arguments | {text} no call | {drop} close the socket | {hang} never answer
-//   | {error} an error event | with {delta} that much streamed first | a function(model) returning one of these. usage: overrides USAGE; usage: null = none reported
+//   | {error} an error event | `screen` in the arguments defaults to "normal" | a function(model) returning one of these. usage: overrides USAGE; usage: null = none reported
 // After the last entry: give_up.
 class FakeModel {
 	constructor() { this.reset([]); }
 
-	reset(script, { refuse = 0 } = {}) { Object.assign(this, { script: [...script], refuse, sessions: [], auth: [], urls: [] }); }
+	// refuse: that many connections; echo: what session.updated says about the session
+	reset(script, { refuse = 0, echo = (s) => s } = {}) { Object.assign(this, { script: [...script], refuse, echo, sessions: [], auth: [], urls: [] }); }
 	get asked() { return this.sessions.reduce((s, x) => s + x.filter((e) => e.type === "response.create").length, 0); }
 
 	async serve() {
@@ -162,16 +175,15 @@ class FakeModel {
 
 	on(ev, events, send, sock) {
 		events.push(ev);
-		if (ev.type === "session.update") return send({ type: "session.updated" });
+		if (ev.type === "session.update") return send({ type: "session.updated", session: this.echo(ev.session) });
 		if (ev.type !== "response.create") return undefined;
 		let a = this.script.length ? this.script.shift() : { name: "give_up", args: { reason: "script over" } };
 		if (typeof a === "function") a = a(this);
 		if (a.drop) return sock.destroy();
 		if (a.hang) return undefined;
 		if (a.error) return send({ type: "error", error: { message: a.error } });
-		if (a.delta) send({ type: "response.text.delta", delta: a.delta });
 		if (a.text) send({ type: "response.text.done", text: a.text });
-		else send({ type: "response.function_call_arguments.done", name: a.name, arguments: a.raw === undefined ? JSON.stringify(a.args || {}) : a.raw });
+		else send({ type: "response.function_call_arguments.done", name: a.name, arguments: a.raw === undefined ? JSON.stringify({ screen: "normal", ...a.args }) : a.raw });
 		return send({ type: "response.done", response: { status: a.status || "completed", usage: a.usage === undefined ? USAGE : a.usage } });
 	}
 }
@@ -188,18 +200,19 @@ async function setup() {
 		LEASE_HOST: "127.0.0.1", LEASE_UPSTREAM: `http://127.0.0.1:${upstream}/mcp`, LEASE_WAIT_S: "0.3", PHONE_WAKE: "", ELEMENTS_TRIM: "1" } });
 	const url = `http://127.0.0.1:${port}/mcp`;
 	// a second user of the phone
-	const other = async (name, args = {}) => {
-		const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-phone-holder": "somebody-else" },
+	const as = (holder) => async (name, args = {}) => {
+		const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-phone-holder": holder },
 			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
 		const t = await res.text();
 		return JSON.parse(t.startsWith("{") ? t : t.match(/^data: (.*)$/m)[1]).result.content[0].text;
 	};
+	const other = as("somebody-else");
 	for (let i = 0; ; i++) {
 		try { await other("lease_status"); break; } catch (e) { if (i > 100) throw e; await new Promise((r) => setTimeout(r, 50)); }
 	}
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "ra-test-"));
 	let n = 0;
-	const h = { phone, model, other, url, modelUrl: `ws://127.0.0.1:${modelPort}/v1/realtime`, root };
+	const h = { phone, model, as, other, url, modelUrl: `ws://127.0.0.1:${modelPort}/v1/realtime`, root };
 	h.free = async () => /手机空闲/.test(await other("lease_status"));
 	h.config = (over = {}) => {
 		const out = path.join(root, `run${++n}`);
@@ -208,7 +221,7 @@ async function setup() {
 		return { app: { pkg: TAOBAO, name: "淘宝" }, goal: "搜索纸巾，读出前三个价格", allowCart: false, maxCart: 1, maxSteps: 40, maxMs: 20000, maxCny: 27,
 			ledger: path.join(out, "ledger.jsonl"), out, stopFile: path.join(out, "STOP"), holder: "agent-under-test", phone: { url, key: "", maxImageB64: 226000 },
 			model: { url: h.modelUrl, key: "test-key", model: "openai/qwen3.8-omni-flash-realtime" }, turnsPerSession: 20,
-			timing: { settleMs: 0, frameGapMs: 0, modelTimeoutMs: 3000, backoffMs: [10, 10, 10], phoneTimeoutMs: 5000, heldTimeoutMs: 5000, graceMs: 200, queueRetryMs: 50, queueMaxMs: 0, launchWaitMs: 1000, stopPollMs: 20, ...timing },
+			timing: { settleMs: 0, frameGapMs: 0, modelTimeoutMs: 3000, backoffMs: [10, 10, 10], phoneTimeoutMs: 5000, heldTimeoutMs: 5000, frameTries: 4, queueRetryMs: 50, queueMaxMs: 0, launchWaitMs: 1000, stopPollMs: 20, ...timing },
 			...rest };
 	};
 	// runs one scenario and checks what must hold after EVERY run: phone released, nothing pictorial on disk, no key in the files
@@ -223,7 +236,9 @@ async function setup() {
 		const read = (f) => (fs.existsSync(path.join(cfg.out, f)) ? fs.readFileSync(path.join(cfg.out, f), "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 		const files = fs.readdirSync(cfg.out).filter((f) => f !== "STOP");
 		const all = files.map((f) => fs.readFileSync(path.join(cfg.out, f), "utf8")).join("\n");
-		return { ...s, cfg, logs, stepsLog: read("steps.jsonl"), cartLog: read("cart.jsonl"), files, clean: !all.includes(jpeg().slice(0, 40)) && !all.includes("test-key"), free: await h.free() };
+		const free = await h.free();
+		if (!free) await as("agent-under-test")("lease_release"); // for the next test
+		return { ...s, cfg, logs, stepsLog: read("steps.jsonl"), cartLog: read("cart.jsonl"), files, clean: !all.includes(jpeg().slice(0, 40)) && !all.includes("test-key"), free };
 	};
 	h.close = async () => {
 		gateway.kill();
@@ -236,4 +251,4 @@ async function setup() {
 
 const tap = (e, target = e.text || e.label) => ({ name: "tap", args: { point: center(e), target } });
 
-module.exports = { setup, el, box, center, tap, jpeg, W, H, TAOBAO, USAGE };
+module.exports = { setup, el, box, root, center, tap, jpeg, W, H, TAOBAO, USAGE };

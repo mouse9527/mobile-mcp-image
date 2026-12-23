@@ -42,9 +42,9 @@ function parseElements(json) {
 }
 
 class Phone {
-	constructor({ url, key, holder, timeoutMs, heldTimeoutMs, graceMs, stop, maxImageB64 }) {
-		Object.assign(this, { url, key, holder, timeoutMs, heldTimeoutMs, graceMs, stop, maxImageB64, seq: 0, session: null, names: {}, pending: new Set(),
-			touched: false, device: null, screen: null });
+	constructor({ url, key, holder, timeoutMs, heldTimeoutMs, stop, maxImageB64 }) {
+		Object.assign(this, { url, key, holder, timeoutMs, heldTimeoutMs, stop, maxImageB64, seq: 0, session: null, names: {}, pending: new Set(),
+			touched: false, unconfirmed: null, device: null, screen: null });
 	}
 
 	// ---- MCP over Streamable HTTP
@@ -111,6 +111,17 @@ class Phone {
 			});
 	}
 
+	// A call that changes something on the phone. Only a proper answer proves that it is over: after an error, a timeout or a
+	// lost connection the tap may still be on its way, and then the phone must not be handed on (release)
+	change(name, args) {
+		this.stop.check(); // last look before it is sent
+		this.unconfirmed = name;
+		return this.stop.race(this.call(name, { device: this.device, ...args }).then((r) => { this.unconfirmed = null; return r; }, (e) => {
+			if (e instanceof Halt) this.unconfirmed = null; // "busy": the gateway did not run it
+			throw e;
+		}));
+	}
+
 	// ---- taking the phone
 	async acquire({ queueMaxMs, queueRetryMs }) {
 		const { stop } = this;
@@ -141,8 +152,7 @@ class Phone {
 	async foreground() { return parseApp((await this.stop.race(this.call("mobile_get_foreground_app", { device: this.device }))).text); }
 
 	async launch(pkg, waitMs) {
-		this.stop.check();
-		await this.stop.race(this.call("mobile_launch_app", { device: this.device, packageName: pkg }));
+		await this.change("mobile_launch_app", { packageName: pkg });
 		for (const until = Date.now() + waitMs; ;) {
 			const app = await this.foreground();
 			if (app && app.pkg === pkg) return;
@@ -151,7 +161,7 @@ class Phone {
 		}
 	}
 
-	// ---- reading. The caller reads the page AFTER the screenshot, and sends the picture only if that page is fine
+	// ---- reading. The caller reads the page before AND after the screenshot and sends the picture only if both are fine
 	async frame() {
 		for (const maxSize of [1184, 1000, 800]) {
 			const { image } = await this.stop.race(this.call("mobile_take_screenshot", { device: this.device, maxSize }));
@@ -166,18 +176,14 @@ class Phone {
 		throw new PhoneError("screenshot too large");
 	}
 
-	// one call: app, elements, app again. JSON format: nothing trimmed, texts escaped, so the reply splits safely by line
+	// foreground app, then the elements, in one call; the elements come last because they are what gets judged. JSON format:
+	// nothing trimmed, texts escaped, so the reply splits safely by line
 	async observe() {
 		const read = async () => {
-			const text = await this.stop.race(this.batch([["mobile_get_foreground_app"], ["mobile_list_elements_on_screen", { format: "json" }],
-				["mobile_get_foreground_app"]]));
-			const a = text.indexOf(ELEMENTS), b = text.lastIndexOf("\nStep 3 (");
-			if (a < 0 || b < a) throw new PhoneError("no element list");
-			const before = parseApp(text.slice(0, a)), after = parseApp(text.slice(b));
-			const els = parseElements(text.slice(a + ELEMENTS.length, b));
-			// changed while the elements were being read: neither name is the expected one, so the rules refuse it
-			const app = before && after && before.pkg !== after.pkg ? { pkg: `${before.pkg} -> ${after.pkg}`, activity: "" } : before && after;
-			return { app, els, screen: this.screen };
+			const text = await this.stop.race(this.batch([["mobile_get_foreground_app"], ["mobile_list_elements_on_screen", { format: "json" }]]));
+			const a = text.indexOf(ELEMENTS);
+			if (a < 0) throw new PhoneError("no element list");
+			return { app: parseApp(text.slice(0, a)), els: parseElements(text.slice(a + ELEMENTS.length)), screen: this.screen };
 		};
 		try { return await read(); } catch (e) {
 			if (e instanceof Halt) throw e;
@@ -185,24 +191,11 @@ class Phone {
 		}
 	}
 
-	// ---- acting: the only place that touches the screen. One write per request, so a stop leaves at most the one already on
-	// its way; and right before each write the app and page must still be the ones the rules judged. The gateway has no
-	// "tap only if", so what changes between that answer and the tap cannot be caught (README, known limits)
-	async write(name, args, seen) {
-		const now = await this.foreground();
-		if (!now || now.pkg !== seen.pkg) throw new Halt("blocked", "foreign_app", "动作发出前，前台换成了别的 App 或读不到");
-		if (now.activity !== seen.activity) throw new Halt("blocked", "screen_changed", "动作发出前，页面已经变了");
-		this.stop.check();
-		await this.stop.race(this.call(name, { device: this.device, ...args }));
-	}
-
-	tap(p, seen) { return this.write("mobile_click_on_screen_at_coordinates", { x: p.x, y: p.y }, seen); }
-	back(seen) { return this.write("mobile_press_button", { button: "BACK" }, seen); }
-	swipe(s, seen) { return this.write("mobile_swipe_on_screen", s, seen); }
-	async type(text, erase, seen) {
-		for (let i = 0; i < erase; i++) await this.write("mobile_press_button", { button: "BACKSPACE" }, seen);
-		await this.write("mobile_type_keys", { text }, seen);
-	}
+	// ---- acting: one change per request, and none without a reading judged directly before it (lib/agent.js)
+	tap(p) { return this.change("mobile_click_on_screen_at_coordinates", { x: p.x, y: p.y }); }
+	key(button) { return this.change("mobile_press_button", { button }); }
+	swipe(s) { return this.change("mobile_swipe_on_screen", s); }
+	type(text) { return this.change("mobile_type_keys", { text }); }
 
 	async releaseOnce() {
 		for (let i = 0; i < 3; i++) {
@@ -216,23 +209,17 @@ class Phone {
 		return false;
 	}
 
-	// -> {released, ms}: did the gateway confirm that this run no longer holds the phone, and after how long.
-	// A request already on its way gets graceMs to finish, then the phone is released regardless. If it is still running
-	// then, it is waited for and the release repeated: a call that was queueing may have taken the lease in the meantime
+	// -> {released, ms, held?}: did the gateway confirm that this run no longer holds the phone, and after how long.
+	// Requests on their way are waited for first (each has its own timeout). If a change was never confirmed, the phone is NOT
+	// released: a late tap must not land in the next user's screen. The gateway then frees it by itself, LEASE_IDLE_S after
+	// that call has ended there
 	async release() {
 		const t = performance.now();
+		const ms = () => Math.round(performance.now() - t);
 		if (!this.touched) return { released: true, ms: 0 };
-		const onTheWay = Promise.allSettled([...this.pending]).then(() => true);
-		let timer;
-		const finished = await Promise.race([onTheWay, new Promise((r) => { timer = setTimeout(r, this.graceMs, false); })]);
-		clearTimeout(timer);
-		let released = await this.releaseOnce();
-		const ms = Math.round(performance.now() - t);
-		if (!finished) {
-			await onTheWay;
-			released = await this.releaseOnce();
-		}
-		return { released, ms };
+		await Promise.allSettled([...this.pending]);
+		if (this.unconfirmed) return { released: false, ms: ms(), held: this.unconfirmed };
+		return { released: await this.releaseOnce(), ms: ms() };
 	}
 }
 

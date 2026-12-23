@@ -9,16 +9,20 @@
 
 const SILENCE = Buffer.alloc(16 * 2 * 200).toString("base64"); // 200 ms of 16 kHz pcm16; an image needs some audio before it
 
-const MAX_ANSWER = 3000; // characters; a longer answer is cut off by closing the session
-// upper bounds in tokens, for the check before a request is sent. Measured: an image is 592, 200 ms of audio 7
-const PER_CHAR = 2, PER_TURN = 1500;
+// Limits of a request in tokens, from the API's documentation (help.aliyun.com/zh/model-studio: client-events, realtime).
+// max_tokens cuts the answer off, but the page does not say that nothing beyond it is billed, so the cost bound uses the most
+// the model can put out at all
+const MAX_TOKENS = 2048, MODEL_MAX_OUTPUT = 65536, MODEL_MAX_INPUT = 196608;
+const PER_TURN = 1280 + 300; // one image at most 1280; 200 ms of audio (measured: 7) and message framing
+const bytes = (s) => Buffer.byteLength(s); // a token is at least one byte
 
 class ModelDown extends Error {}
+class LimitError extends Error {}
 
 class RealtimeSession {
 	constructor({ url, key, model, timeoutMs, frameGapMs, instructions, tools }) {
 		Object.assign(this, { url, key, model, timeoutMs, frameGapMs, instructions, tools, turns: 0, lastFrame: 0, cur: null, dead: null,
-			history: PER_CHAR * (instructions.length + JSON.stringify(tools).length) }); // everything sent and answered so far is billed again each turn
+			history: bytes(instructions) + bytes(JSON.stringify(tools)) + 300 }); // everything sent and answered so far is billed again each turn
 	}
 
 	wait(onEvent) {
@@ -42,8 +46,13 @@ class RealtimeSession {
 	open() {
 		const ready = this.wait((ev) => {
 			if (ev.type === "session.created") {
-				this.send({ type: "session.update", session: { modalities: ["text"], turn_detection: null, instructions: this.instructions, tools: this.tools } });
-			} else if (ev.type === "session.updated") this.cur.ok();
+				this.send({ type: "session.update", session: { modalities: ["text"], turn_detection: null, max_tokens: MAX_TOKENS, instructions: this.instructions, tools: this.tools } });
+			} else if (ev.type === "session.updated") {
+				// the cost bound rests on these two, so the server has to say that it took them
+				const s = ev.session || {};
+				if (s.max_tokens === MAX_TOKENS && JSON.stringify(s.modalities) === "[\"text\"]") this.cur.ok();
+				else this.cur.fail(new LimitError("服务端没有确认输出上限和纯文本输出"));
+			}
 		});
 		this.ws = new WebSocket(`${this.url}?model=${encodeURIComponent(this.model)}`, { headers: { Authorization: `Bearer ${this.key}` } });
 		this.ws.binaryType = "arraybuffer";
@@ -58,19 +67,18 @@ class RealtimeSession {
 		return ready;
 	}
 
-	// the most the next request can use, whatever the model answers
-	most(text) { return { input: this.history + PER_TURN + PER_CHAR * text.length, output: PER_CHAR * MAX_ANSWER }; }
+	// the most tokens the next request can use, whatever the model answers
+	most(text) { return { input: Math.min(this.history + PER_TURN + bytes(text), MODEL_MAX_INPUT), output: MODEL_MAX_OUTPUT }; }
 
 	// -> {calls: [{name, raw}], text, usage, status}
 	async ask(text, image) {
 		const gap = this.lastFrame + this.frameGapMs - Date.now();
 		if (gap > 0) await new Promise((r) => setTimeout(r, gap));
 		const calls = [];
-		let said = "", length = 0;
+		let said = "";
 		const most = this.most(text);
 		const done = this.wait((ev) => {
-			if (typeof ev.delta === "string" && (length += ev.delta.length) > MAX_ANSWER) this.die("answer too long");
-			else if (ev.type === "response.function_call_arguments.done") calls.push({ name: ev.name, raw: ev.arguments });
+			if (ev.type === "response.function_call_arguments.done") calls.push({ name: ev.name, raw: ev.arguments });
 			else if (ev.type === "response.text.done" || ev.type === "response.output_text.done") said += ev.text || "";
 			else if (ev.type === "response.done") this.cur.ok(ev.response || {});
 		});
@@ -92,4 +100,4 @@ class RealtimeSession {
 	close() { this.die("closed"); }
 }
 
-module.exports = { RealtimeSession, ModelDown };
+module.exports = { RealtimeSession, ModelDown, LimitError };

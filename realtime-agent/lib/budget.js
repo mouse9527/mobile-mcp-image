@@ -42,20 +42,23 @@ class Budget {
 		fs.appendFileSync(this.file, JSON.stringify({ t: new Date().toISOString(), id, cny, ...extra }) + "\n");
 	}
 
-	// {input, output} = the most tokens the request can use -> an id, or null when it does not fit. All at the audio price
+	// {input, output} = the most tokens the request can use -> {id, cny}, or null when it does not fit. Input at the audio
+	// price, the highest there is; output at the text price, the session is text only (lib/model.js checks that)
 	reserve({ input, output }) {
-		const cny = (input * PRICE.ai + output * PRICE.ao) / 1e6;
+		const cny = (input * PRICE.ai + output * PRICE.to) / 1e6;
 		if (this.total() + cny > this.maxCny) return null;
 		const id = crypto.randomUUID();
 		this.mine.add(id);
 		this.write(id, cny, { estimate: true });
-		return id;
+		return { id, cny };
 	}
 
-	settle(id, usage) {
+	// -> did the request stay within what was booked for it? If not, the bound is wrong and nothing more may be sent
+	settle(booked, usage) {
 		const cny = costOf(usage);
-		if (cny !== null) this.write(id, cny, { in: usage.input_tokens, out: usage.output_tokens });
-		return cny;
+		if (cny === null) return true; // stays booked at its bound
+		this.write(booked.id, cny, { in: usage.input_tokens, out: usage.output_tokens });
+		return cny <= booked.cny;
 	}
 }
 
