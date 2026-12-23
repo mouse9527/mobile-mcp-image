@@ -373,6 +373,8 @@ async function main() {
 		setPhone([page()], more);
 		await refused("accessibility list not understood", "read_failed", tapBuy);
 	}
+	setPhone([page()], { titleTail: ", displayId=0, id=9, focused=false, active=false" });
+	assert.strictEqual((await act(tapBuy)).outcome, "done", "fields in a title do not count, the last ones do");
 	setPhone([page()], { anr: true });
 	assert.strictEqual((await act(tapBuy)).outcome, "done", "the windows at the time of the last ANR do not count");
 	ok("window list of Android 13 to 16; not understood, even one rectangle of it: nothing sent; the list of the last ANR is ignored");
@@ -648,67 +650,112 @@ async function probeTests() {
 	assert.deepStrictEqual(await probe(), { code: 1, ok: false, step: "read", reason: "tree_empty" });
 	ok("guard_probe.js: errors that carry screen texts and addresses: only step and reason are printed");
 
-	// ---- the window lists are not understood: which one, where, and how it differs
-	const changed = async (rewrite, more, roots = [page()]) => { setPhone(roots, { rewrite, ...more }); return probe(); };
-	const FOCUS_FINE = { window_manager: { values: 1, null: false, read: 1 }, dispatcher: true, same_window: true, in_list: 1, title_is_component: true, owner: "component", same_component: true };
+	// ---- the window lists are not understood: which one, where, and how it differs. Two windows, both read, unless said otherwise
+	const keys = node("FrameLayout", [0, 1700, 1200, 970], {}, [node("Button", [0, 1800, 100, 100], { text: "q", clickable: true })]);
+	const changed = async (rewrite, more, roots = [keys, page()]) => { setPhone(roots, { rewrite, ...more }); return probe(); };
+	const FOCUS_FINE = { window_manager: "ok", same_window: true, rows_certain: true, rows_with_its_name: 1, title_is_component: true, owner: "component", same_component: true };
+	const field = (kinds, more) => { const n = Object.values(kinds).reduce((x, y) => x + y, 0); return { rows: n, twice: 0, value_ok: n, kinds, other_lines: 0, ...more }; };
+	const LISTED = { displayId: field({ int: 2 }), id: field({ int: 2 }), taskId: field({ int: 2 }), type: field({ constants: 2 }), layer: field({ int: 2 }), region: field({ SkRegion: 2 }), bounds: field({ Rect: 2 }),
+		focused: field({ bool: 2 }), active: field({ bool: 2 }) };
+	const LISTED_ORDER = ["displayId", "id", "taskId", "type", "layer", "region", "bounds", "focused", "active", "pictureInPicture", "hasParent", "isAnchored", "hasChildren"];
+	const TOUCH = { id: field({ int: 2 }), displayId: field({ int: 2 }), inputConfig: field({ hex: 2 }), alpha: field({ decimal: 2 }), frame: field({ box: 2 }), "applicationInfo.name": field({ component: 1, empty: 1 }),
+		"applicationInfo.token": field({ hex: 1, null: 1 }), touchableRegion: field({ box: 2 }), ownerPid: field({ int: 2 }), ownerUid: field({ int: 2 }) };
+	const TOUCH_ORDER = ["id", "displayId", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo.name", "applicationInfo.token", "touchableRegion", "ownerPid", "ownerUid", "dispatchingTimeout", "token", "touchOcclusionMode"];
+	const without = (order, name, by = []) => order.flatMap((n) => (n === name ? by : [n]));
+
+	// a field missing from one list; the other list and the focus are reported all the same
 	let d = await changed([[", layer=0", ""]]);
-	assert.deepStrictEqual([d.ok, d.step, d.reason, d.formats.input.understood, d.formats.focus], [false, "read", "windows_format", true, FOCUS_FINE]);
-	assert.deepStrictEqual(d.formats.accessibility, { understood: false, header: true, entries: 1, recognised: 0, on_default_display: 0, focused: 0, unknown: [{ lines: 1, start: "ok", first_field: "ok",
-		stops_at: "layer", why: "missing", missing: ["layer"], bad_values: [],
-		order: ["displayId", "id", "taskId", "type", "region", "bounds", "focused", "active", "pictureInPicture", "hasParent", "isAnchored", "hasChildren"],
-		values: { displayId: "int", id: "int", taskId: "int", type: "CONSTANTS", region: "SkRegion", bounds: "Rect", focused: "bool", active: "bool" }, following: [] }] });
+	assert.deepStrictEqual([d.ok, d.step, d.reason, d.formats.crlf, d.formats.denied], [false, "read", "windows_format", false, false]);
+	assert.deepStrictEqual(d.formats.accessibility, { understood: false, header: true, entries: 2, lines: 2, recognised: 0, on_default_display: 0, focused: 0, start: { ok: 2 }, first_field: { ok: 2 },
+		stops: { "layer: missing": 2 }, fields: { ...LISTED, layer: field({}) }, order: without(LISTED_ORDER, "layer") });
+	assert.deepStrictEqual(d.formats.input, { understood: true, state_heading: true, display: { ok: true, lines: 1, as_expected: 1 }, keys: { ok: true, lines: 1, as_expected: 1, entries: { ok: 1 } },
+		list: { ok: true, lines: 1, as_expected: 1 }, numbered: 2, with_region: 2, recognised: 2, numbered_ok: true, with_region_ok: true, rows_from: "numbered lines", sections: { Windows: 2 },
+		stops: {}, fields: TOUCH, order: TOUCH_ORDER });
+	assert.deepStrictEqual(d.formats.focus, FOCUS_FINE);
 	assert.deepStrictEqual([asked, state().calls.length], [["device.version"], 1], "one look at the lists, the screen's content is not read");
 
+	// a field the vendor added, one renamed, another order, another way to write a value; in the other list, and in both
 	d = await changed([["inputConfig=", "vendorSecret=Buyername, inputConfig="]]);
-	assert.deepStrictEqual([d.reason, d.formats.accessibility.understood, d.formats.focus], ["windows_format", true, FOCUS_FINE]);
-	const { unknown: [extra, ...others], ...input } = d.formats.input;
-	assert.deepStrictEqual([input, others], [{ understood: false, state_header: true, display: { ok: true, after_the_word: ["other: : 9"] },
-		keys: { ok: true, heading: true, after_the_word: ["other: :"], entries: [{ ok: true, before_name: "other: a=9,", quoted: true, ends_with_quote: true }] },
-		display_heading: { ok: true, after_the_word: ["other: : 9"] }, windows_heading: 1, numbered: 1, with_region: 1, recognised: 0, numbered_ok: false, with_region_ok: false }, []]);
-	assert.deepStrictEqual(extra, { lines: 1, section: "Windows", numbered: true, touchableRegion: 1, stops_at: "inputConfig", why: "extra", between: ["?=other: a"], missing: [], bad_values: [],
-		order: ["id", "displayId", "?=other: a", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo.name", "applicationInfo.token", "touchableRegion", "ownerPid", "ownerUid", "dispatchingTimeout", "token", "touchOcclusionMode"],
-		values: { id: "int", displayId: "int", inputConfig: "hex", alpha: "decimal", frame: "box", "applicationInfo.name": "component", "applicationInfo.token": "hex", touchableRegion: "box", ownerPid: "int", ownerUid: "int" }, following: [] });
-
-	d = await changed([[", taskId=4, type=(\\S+), layer", ", type=$1, taskId=4, layer"], ["touchableRegion=(\\S+), ownerPid", "touchableRegion=SkRegion($1), ownerPid"]], { over: [{ title: "a", rect: [0, 0, 9, 9] }] });
-	const [a, b] = [d.formats.accessibility.unknown[0], d.formats.input.unknown];
-	assert.deepStrictEqual([a.stops_at, a.why, a.between, a.missing, a.bad_values], ["taskId", "order", ["type"], [], []], "both at once");
-	assert.deepStrictEqual(b.map((x) => [x.lines, x.stops_at, x.why, x.missing, x.bad_values, x.values.touchableRegion]), [
-		[1, "touchableRegion", "value", [], ["touchableRegion"], "other: a([9,9]*)"], [1, "touchableRegion", "value", [], ["touchableRegion"], "other: a([9,9]*)"]]);
+	assert.deepStrictEqual([d.reason, d.formats.accessibility.understood, d.formats.accessibility.order, d.formats.focus], ["windows_format", true, LISTED_ORDER, FOCUS_FINE]);
+	assert.deepStrictEqual([d.formats.input.recognised, d.formats.input.numbered_ok, d.formats.input.with_region_ok, d.formats.input.stops, d.formats.input.fields, d.formats.input.order],
+		[0, false, false, { "inputConfig: extra field before it": 2 }, TOUCH, without(TOUCH_ORDER, "inputConfig", ["? (other)", "inputConfig"])]);
+	d = await changed([["touchableRegion=", "vendorSecret="]]);
+	assert.deepStrictEqual([d.reason, d.formats.input.stops, d.formats.input.order], ["windows_format", { "touchableRegion: missing": 2 }, without(TOUCH_ORDER, "touchableRegion", ["? (box)"])]);
+	d = await changed([[", taskId=4, type=(\\S+), layer", ", type=$1, taskId=4, layer"], ["touchableRegion=(\\S+), ownerPid", "touchableRegion=SkRegion($1), ownerPid"]]);
+	assert.deepStrictEqual([d.formats.accessibility.stops, d.formats.accessibility.order.slice(0, 5)], [{ "taskId: order": 2 }, ["displayId", "id", "type", "taskId", "layer"]], "both at once");
+	assert.deepStrictEqual([d.formats.input.stops, d.formats.input.fields], [{ "touchableRegion: value": 2 }, { ...TOUCH, touchableRegion: field({ "Region, other form": 2 }, { value_ok: 0 }) }]);
 	console.log(`(example) ${JSON.stringify(d)}`);
+	for (const [to, kind] of [["Region[$1,$2 $3,$4]", "Region, other form"], ["[$1, $2][$3, $4]", "boxes with spaces"], ["[$1.0,$2.0][$3.0,$4.0]", "boxes with decimals"], ["$1,$2,$3,$4", "numbers"], ["Region($1)", "Region, other form"], ["<none at all>", "other"]]) {
+		d = await changed([["touchableRegion=\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]", `touchableRegion=${to}`]]);
+		assert.deepStrictEqual([d.reason, d.formats.input.stops, d.formats.input.fields.touchableRegion.kinds], ["windows_format", { "touchableRegion: value": 2 }, { [kind]: 2 }]);
+	}
+	d = await changed([["A11yWindow\\[Acc", "  A11yWindow[Acc"], [", ownerPid=", "\n        ownerPid="]]); // indented; one row on two lines
+	assert.deepStrictEqual([d.formats.accessibility.start, d.formats.accessibility.stops], [{ indented: 2 }, {}]);
+	assert.deepStrictEqual([d.formats.input.stops, d.formats.input.fields.ownerPid.rows, d.formats.input.fields.ownerPid.other_lines, d.formats.focus.owner], [{ "ownerPid: missing": 2 }, 0, 2, "unknown"]);
 
-	d = await changed([["touchableRegion=", "vendorSecret="]]); // a field renamed
-	assert.deepStrictEqual([d.reason, d.formats.input.unknown[0].missing, d.formats.input.unknown[0].order.slice(8, 10)], ["windows_format", ["touchableRegion"], ["?=box", "ownerPid"]]);
-
+	// headings and line ends
 	d = await changed([["FocusedDisplayId: ", "FocusedDisplayId = "]]);
-	assert.deepStrictEqual([d.reason, d.formats.input.display], ["windows_format", { ok: false, after_the_word: ["other: = 9"] }]);
+	assert.deepStrictEqual([d.reason, d.formats.input.display], ["windows_format", { ok: false, lines: 1, as_expected: 0 }]);
 	d = await changed([["\\n", "\r\n"]]);
-	assert.deepStrictEqual([d.reason, d.formats.crlf, d.formats.input.keys.ok, d.formats.input.recognised], ["windows_format", true, false, 1]);
+	assert.deepStrictEqual([d.reason, d.formats.crlf, d.formats.input.keys.ok, d.formats.input.recognised, d.formats.focus], ["windows_format", true, false, 2, FOCUS_FINE]);
 	// understood, but the page is not recognised: the same report comes with the reading
 	d = await changed([["(displayId=0, name=)'(1a2b3c .*)'$", "$1$2"]]);
-	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.keys.entries, d.formats.focus.same_window], [true, false, [{ ok: false, before_name: "other: a=9,", quoted: false, ends_with_quote: false }], true]);
+	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.keys.entries, d.formats.focus], [true, false, { "name without quotes": 1 }, FOCUS_FINE]);
 	d = await changed([["Display: 0$", "Display #0"]]);
-	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.display_heading], [true, false, { ok: false, after_the_word: ["other: ?9"] }]);
-	d = await changed([], { owner: "" });
-	assert.deepStrictEqual([d.ok, d.app_page, d.formats.focus], [true, false, { ...FOCUS_FINE, owner: "empty", same_component: null }]);
+	assert.deepStrictEqual([d.ok, d.stable, d.formats.input.list, d.formats.input.sections], [true, false, { ok: false, lines: 1, as_expected: 0 }, { TouchStates: 1, Windows: 2 }]);
 	d = await changed([["^ACCESSIBILITY[^]*?(?=INPUT MANAGER)", "Permission Denial: account 8899\n"]]);
 	assert.deepStrictEqual([d.ok, d.page, d.formats.denied, d.formats.accessibility.entries, d.formats.accessibility.header], [true, null, true, 0, false]);
-	ok("guard_probe.js: window lists not understood (missing, extra, swapped field, other value, heading, line ends; one list or both): says where, reads no content");
+	ok("guard_probe.js: window lists not understood (missing, extra, renamed, moved field, other value, heading, line ends; one list or both): says where, reads no content");
 
-	// titles with line breaks, with fields of their own, and in place of a field that is missing (probe() checks what is printed)
-	const fake = `account=8899, displayId=0, id=5, vendorSecret=Buyername, inputConfig=${SECRET}, touchableRegion=${SECRET} 192.0.2.7:41234, layer=Buyername`;
-	d = await changed([], { over: [{ title: `${SECRET}\n${fake}`, rect: [0, 0, 9, 9], a11y: true }] });
-	assert.strictEqual(d.reason, "windows_format");
-	assert.deepStrictEqual(d.formats.accessibility.unknown.map((x) => [x.lines, x.stops_at, x.why, x.order, x.following.includes("taskId")]), [[1, "displayId", "missing", [], true]]);
-	assert.deepStrictEqual(d.formats.input.unknown.map((x) => [x.numbered, x.touchableRegion, x.stops_at, x.following.includes("ownerUid")]), [[true, 0, "id", true], [false, 2, undefined, false]]);
-	assert.deepStrictEqual([d.formats.accessibility.recognised, d.formats.input.recognised], [1, 1], "the page's own lines are understood");
-	d = await changed([[", layer=0", ""], [", inputConfig=0x0", ""]], { over: [{ title: fake, rect: [0, 0, 9, 9], a11y: true }] });
-	assert.strictEqual(d.reason, "windows_format");
-	assert.ok(d.formats.input.unknown.every((x) => x.stops_at && x.order.every((n) => typeof n === "string")));
-	for (const title of [`Window{1a2b3c u0 ${SECRET}}`, `${SECRET}\nInput Dispatcher State:\n  FocusedWindows ${SECRET}\n    displayId=0, name='${LEAK}'\n  Display ${LEAK}\n  0: name=${LEAK}, ${fake}`, `${SECRET}\nA11yWindow[${fake}`, `${SECRET}\n  A11yWindow[AccessibilityWindowInfo[title=${fake}`]) {
-		d = await changed([], { over: [{ title, rect: [0, 0, 9, 9], a11y: true }] });
-		assert.ok(d.ok || d.formats, title);
+	// ---- the activity of the focused window: only what is certainly not from a title
+	d = await changed([], { owner: "" });
+	assert.deepStrictEqual([d.ok, d.app_page, d.formats.focus], [true, false, { ...FOCUS_FINE, owner: "empty", same_component: "unknown" }]);
+	const NO_OWNER = ["applicationInfo\\.name=(ActivityRecord\\{[^}]*\\})?, applicationInfo\\.token", "applicationInfo.token"];
+	const claim = "x, applicationInfo.name=ActivityRecord{4d u0 com.shop.app/.MainActivity t42}";
+	d = await changed([NO_OWNER]);
+	assert.deepStrictEqual([d.reason, d.formats.input.stops, d.formats.focus], ["windows_format", { "applicationInfo.name: missing": 2 }, { ...FOCUS_FINE, owner: "missing", same_component: "unknown" }]);
+	for (const [name, more, roots, owner, rows_certain] of [
+		["in the title of another window", { over: [{ title: claim, rect: [0, 0, 9, 9] }] }, undefined, "unknown", false],
+		["in the title of the focused window", { focus: claim, owner: `${APP}/.MainActivity` }, undefined, "unknown", false],
+		["in the title of the only window", { focus: claim, owner: `${APP}/.MainActivity` }, [page()], "missing", true],
+		["on a new line of a title", { over: [{ title: `x\n${claim}`, rect: [0, 0, 9, 9] }] }, undefined, "unknown", false],
+		["as a whole row for the focused window", { behind: [{ title: `x\n    3: name=1a2b3c ${FOCUS}, id=1, displayId=0, inputConfig=0x0, alpha=1.00, frame=[0,0][9,9], ${claim}`, rect: [0, 0, 9, 9] }] }, undefined, "unknown", false],
+	]) {
+		// the row without the field, whatever the titles say: the expression only takes the one Android wrote, the last
+		d = await changed([["^(\\s*\\d+: name=.*)applicationInfo\\.name=(ActivityRecord\\{[^}]*\\})?, applicationInfo\\.token", "$1applicationInfo.token"]], more, roots);
+		assert.deepStrictEqual([d.formats.focus.owner, d.formats.focus.rows_certain, d.formats.focus.same_component], [owner, rows_certain, "unknown"], `the field is missing and stands ${name}`);
 	}
-	ok("guard_probe.js: line breaks and made-up fields in window titles: nothing of them is printed");
+	ok("guard_probe.js: activity of the focused window: missing is not made up for by a title that has such a field");
+
+	// ---- titles with line breaks and fields of their own, a field name nobody knows with nothing but signs, headings: whatever a
+	// title says, the report has only words from the probe itself (probe() looks for the texts) and none of the signs
+	const SIGNS = "<<~#~>>[|:;|](((=)))";
+	const WORDS = new Set([...fs.readFileSync(path.join(__dirname, "guard_probe.js"), "utf8").matchAll(/[A-Za-z][\w.]*/g)].map((m) => m[0]));
+	const onlyOwnWords = (x, name) => {
+		for (const s of x && typeof x === "object" ? Object.entries(x).flat() : [x]) {
+			if (s && typeof s === "object") onlyOwnWords(s, name);
+			else if (typeof s === "string") {
+				assert.ok(!/[~#[\]{}|;]|\(\(|\)\)|<<|>>/.test(s), `${name}: signs in ${s}`);
+				for (const word of s.match(/[\p{L}\p{N}_][\p{L}\p{N}_.]*/gu) || []) assert.ok(WORDS.has(word) || /^\d$/.test(word), `${name}: ${word}`);
+			}
+		}
+	};
+	const fake = `account=8899, displayId=0, id=5, vendorSecret=${SIGNS}, inputConfig=${SECRET}, touchableRegion=${SIGNS}, layer=Buyername`;
+	for (const [name, title] of [
+		["continued by unknown fields made of signs", `${SECRET}\naccount=${SIGNS}, vendorSecret=${SIGNS}`], ["fields on one line", fake], ["fields on a new line", `${SECRET}\n${fake}`], ["signs only", `x\n${SIGNS}`],
+		["a window", `Window{1a2b3c u0 ${SECRET}}`], ["headings", `${SECRET}\nInput Dispatcher State:\n  FocusedDisplayId ${SIGNS}\n  FocusedWindows ${SIGNS}\n    displayId=0, name='${LEAK}'\n  Display ${LEAK}\n  0: name=${LEAK}, ${fake}`],
+		["a focused window", `${SECRET}\n  mCurrentFocus=Window{1a2b3c u0 ${LEAK}}\nPermission Denial: ${LEAK}`], ["an entry", `${SECRET}\nA11yWindow[${fake}`], ["an entry, indented", `${SECRET}\n  A11yWindow[AccessibilityWindowInfo[title=${fake}`],
+	]) {
+		for (const rewrite of [[], [[", layer=0", ""], [", inputConfig=0x0", ""]], [["vendorSecret=", "otherSecret="], ["touchableRegion=", `vendorSecret=${SIGNS}, touchableRegion=`], ["inputConfig=", "account="]]]) {
+			d = await changed(rewrite, { over: [{ title, rect: [0, 0, 9, 9], a11y: true }] });
+			assert.ok(d.formats, name);
+			onlyOwnWords(d.formats, name);
+		}
+	}
+	d = await changed([], { over: [{ title: `${SECRET}\n${fake}`, rect: [0, 0, 9, 9], a11y: true }] });
+	assert.deepStrictEqual([d.reason, d.formats.accessibility.stops, d.formats.input.stops], ["windows_format", { "displayId: missing": 1 }, { "id: missing": 1 }], "the row that is broken, and only that one");
+	assert.deepStrictEqual([d.formats.accessibility.entries, d.formats.accessibility.recognised, d.formats.input.numbered, d.formats.input.with_region, d.formats.input.recognised], [3, 2, 3, 4, 2]);
+	ok("guard_probe.js: line breaks, headings and made-up fields in window titles: nothing of them is printed, not even their signs");
 	for (const x of [deviceServer, adbServer, daemon]) x.close();
 }
 

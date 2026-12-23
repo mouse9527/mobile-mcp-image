@@ -58,145 +58,148 @@
 	};
 
 	// ---- Which part of Android's window lists guard.js does not understand, and how it differs. Made from the text it refused,
-	// nothing more is read. Both lists are looked at, whatever the other one gives, and every line to its end, not only to the
-	// first difference. The rules are taken from guard.js's own expressions.
-	// Lines hold titles and component names, and a title may contain line breaks and "field=value". So nothing is copied out of
-	// them: printed are field names and headings from the two lists here, "?" for any other field name (whether the vendor's or
-	// part of a title cannot be told), counts, yes / no, and the shape of values: the kind if known, else the punctuation with
-	// every run of letters as "a" and every run of digits as "9". name, title and component names do not even get that
-	const FIELDS_KNOWN = new Set(["name", "title", "id", "displayId", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo", "applicationInfo.name", "applicationInfo.token",
+	// nothing more is read. The rules are taken from guard.js's own expressions; both lists are looked at, whatever the other gives.
+	// Printed are only words written in this file (names of fields and headings, kinds, reasons), counts and yes / no: nothing is
+	// copied out of a line, and no form of its characters either, because a window title may hold line breaks and "field=value".
+	// What a title can do is make one row look odd, so the format is told from all rows together: Android writes the same fields
+	// into every row. "order" holds what is in every row exactly once ("?" = under a name not known here, with its kind)
+	const FIELDS_KNOWN = new Set(["id", "displayId", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo", "applicationInfo.name", "applicationInfo.token",
 		"touchableRegion", "ownerPid", "ownerUid", "dispatchingTimeout", "hasToken", "token", "touchOcclusionMode", "packageName", "windowToken", "contentSize", "surfaceInset", "layer",
 		"layoutParamsType", "layoutParamsFlags", "flags", "type", "visible", "focusable", "hasFocus", "hasWallpaper", "paused", "trustedOverlay", "inputFeatures", "portalToDisplayId",
-		"windowXScale", "windowYScale", "transform", "focusTransferTarget", "pointerIds", "targetFlags", "forwardingWindowToken", "mDeviceStates", "channelName", "status", "monitor",
-		"responsive", "taskId", "region", "bounds", "focused", "active", "pictureInPicture", "transitionTime", "parent", "children", "hasParent", "isAnchored", "hasChildren", "locales"]);
-	const HEADINGS = /^\s*(FocusedApplications|FocusedWindows|FocusRequests|TouchStatesByDisplay|CursorStatesByDisplay|TouchStates|DragState|Displays|Display|Windows|Global monitors|Global Monitors|Connections|RecentQueue|PendingEvent|InboundQueue|CommandQueue|ReplacedKeys|Configuration|LatencyTracker|Input Manager Service)\b/;
-	const PRIVATE = new Set(["name", "title", "applicationInfo.name", "packageName"]);
-	const COMPONENT = /^ActivityRecord\{\S+ u\d+ [\w.]+\/[\w.$]+[ }]/;
-	const KINDS = [["empty", /^$/], ["null", /^<?null>?$/], ["int", /^-?\d+$/], ["decimal", /^-?\d+\.\d+$/], ["hex", /^0x[0-9a-f]+$/i], ["ms", /^\d+ms$/], ["bool", /^(true|false)$/],
-		["<empty>", /^<empty>$/], ["box", new RegExp(`^${BOX}$`)], ["boxes", new RegExp(`^${BOX}(\\|${BOX})+$`)], ["Rect", /^Rect\(-?\d+, -?\d+ - -?\d+, -?\d+\)$/],
-		["SkRegion", /^SkRegion\([-\d(),]*\)$/], ["CONSTANTS", /^[A-Z_]+( \| [A-Z_]+)*$/]];
-	const shape = (v) => (KINDS.find(([, rx]) => rx.test(v)) || [`other: ${v.slice(0, 400).replace(/\p{L}+/gu, "a").replace(/\p{N}+/gu, "9").replace(/\s+/g, " ").replace(/[^a9 [\](){}<>|,.:=/-]+/g, "?").replace(/(.+?)\1+/g, "$1*").slice(0, 60)}`])[0];
-	const valueOf = (line, f) => line.slice(f.at + f.key.length + 1).match(/^.*?(?=, [\w.]+=|\r?$)/)[0];
-	const kindOf = (line, f) => (PRIVATE.has(f.key) ? (COMPONENT.test(valueOf(line, f)) ? "component" : valueOf(line, f) ? "other" : "empty") : shape(valueOf(line, f)));
+		"windowXScale", "windowYScale", "transform", "focusTransferTarget", "taskId", "region", "bounds", "focused", "active", "pictureInPicture", "transitionTime", "parent", "children",
+		"hasParent", "isAnchored", "hasChildren", "locales"]);
+	const HEADINGS = /^\s*(FocusedApplications|FocusedWindows|FocusRequests|TouchStatesByDisplay|CursorStatesByDisplay|TouchStates|DragState|Displays|Display|Windows|DisplayTopologyGraph|mMaximumObscuringOpacityForTouch|Global monitors|Global Monitors|Connections|RecentQueue|PendingEvent|InboundQueue|CommandQueue|ReplacedKeys|Configuration|LatencyTracker|Input Manager Service)\b/;
+	const COMPONENT = /^ActivityRecord\{\S+ u\d+ ([\w.]+)\/([\w.$]+)[ }]/;
+	const KINDS = [["empty", /^$/], ["null", /^<?null>?$/], ["int", /^-?\d+$/], ["decimal", /^-?\d+\.\d+$/], ["hex", /^0x[0-9a-f]+$/i], ["milliseconds", /^\d+ms$/], ["bool", /^(true|false)$/],
+		["<empty>", /^<empty>$/], ["box", new RegExp(`^${BOX}$`)], ["boxes", new RegExp(`^${BOX}(\\|${BOX})+$`)],
+		["boxes, other separator", new RegExp(`^${BOX}([ ,;]*${BOX})+$`)], ["boxes with spaces", /^(\[ *-?\d+ *, *-?\d+ *\][ |,;-]*)+$/], ["boxes with decimals", /^(\[ *-?[\d.]+ *, *-?[\d.]+ *\][ |,;-]*)+$/],
+		["Rect", /^Rect\(-?\d+, -?\d+ - -?\d+, -?\d+\)$/], ["Rect, other form", /^Rect[F]?\([-\d., ]*\)$/], ["SkRegion", /^SkRegion\([-\d(),]*\)$/], ["Region, other form", /^(Sk)?Region[ ({[][-\d()[\]{}.,| ]*$/],
+		["numbers", /^[-\d()[\]{}.,|x ]+$/], ["constants", /^[A-Z][A-Z_]+( ?\| ?[A-Z][A-Z_]+)*$/], ["component", COMPONENT]];
+	const kind = (v) => (KINDS.find(([, rx]) => rx.test(v)) || ["other"])[0];
+	const fieldsOf = (line) => [...line.matchAll(/(?:^|[ ,[])([\w.]+)=/g)].map((m) => {
+		const at = m.index + m[0].length - m[1].length - 1;
+		return { key: m[1], at, value: line.slice(at + m[1].length + 1).match(/^.*?(?=, [\w.]+=|\r?$)/)[0] };
+	});
+	const times = (fields, key) => fields.filter((f) => f.key === key).length;
+	const tally = (words) => words.reduce((n, w) => ({ ...n, [w]: (n[w] || 0) + 1 }), {});
+	const specOf = (rx) => { // the expressions are "field=value" pieces joined by ", "
+		const parts = rx.source.split(", ").slice(0, -1);
+		return { parts, names: parts.map((p) => p.match(/([A-Za-z.\\]+)=/)[1].replace("\\", "")) };
+	};
 
-	const fieldsOf = (line) => [...line.matchAll(/(?:^|[ ,[])([\w.]+)=/g)].map((m) => ({ key: m[1], at: m.index + m[0].length - m[1].length - 1 }));
-	// a field under a name that is not known: its shape, in case it is a known one renamed
-	const listed = (line, fields) => fields.slice(0, 40).map((f) => (FIELDS_KNOWN.has(f.key) ? f.key : `?=${shape(valueOf(line, f))}`));
-
-	function lineReport(line, rx) {
-		const parts = rx.source.split(", ").slice(0, -1); // the expressions are "field=value" pieces joined by ", "
-		const names = parts.map((p) => p.match(/([A-Za-z.\\]+)=/)[1].replace("\\", ""));
-		const all = fieldsOf(line);
-		const last = new Map(all.map((f) => [f.key, f])); // the title comes first, so what counts is the last one
-		const pos = (n) => (last.has(n) ? last.get(n).at : -1);
+	// the first field a row fails at, and why; null = understood
+	function stopsAt(row, { parts, names }) {
+		if (!new RegExp(parts[0]).test(row)) return [names[0], "start of the row"];
+		if (new RegExp(`${parts.join(", ")}, `).test(row)) return null;
 		let k = parts.length, end = 0;
-		for (; k > 0; k--) {
-			const m = line.match(new RegExp(`${parts.slice(0, k).join(", ")}, `));
+		for (; k > 0; k--) { // the row may also end after a field that is fine
+			const m = row.match(new RegExp(`${parts.slice(0, k).join(", ")}(?:, |\\r?$)`));
 			if (m) { end = m.index + m[0].length; break; }
 		}
-		if (k === parts.length) return null;
-		k = Math.max(k, 1); // callers see to it that the line starts as it should
-		const field = names[k], at = pos(field), from = Math.min(...names.slice(1).map(pos).filter((n) => n >= 0));
+		k = Math.max(k, 1);
+		const fields = fieldsOf(row), pos = (n) => (fields.find((f) => f.key === n) || { at: -1 }).at;
+		if (names.some((n) => times(fields, n) > 1)) return ["unknown", "a field twice"]; // which one is the title's cannot be told
+		if (k === parts.length) return [names[k - 1], "nothing after it"];
+		const field = names[k], at = pos(field);
+		if (at < 0) return [field, "missing"];
+		if (at < pos(names[k - 1])) return [field, "order"];
 		const loose = k === 1 || /\.\*\??\)?$/.test(parts[k - 1]) || /^\.\*/.test(parts[k]); // anything may stand before this one
-		const between = loose || at <= end ? [] : listed(line, all.filter((f) => f.at >= end && f.at < at));
-		const why = at < 0 ? "missing" : at < pos(names[k - 1]) || (between.length && between.every((n) => names.includes(n))) ? "order" : between.length ? "extra" : "value";
-		return { stops_at: field, why, ...(between.length ? { between } : {}), missing: names.slice(1).filter((n) => pos(n) < 0),
-			bad_values: names.slice(1).filter((n, i) => pos(n) >= 0 && !new RegExp(`^${parts[i + 1].replace(/^\.\*\?/, "")}(?=, |$)`).test(line.slice(pos(n)))),
-			order: listed(line, all.filter((f) => f.at >= from && (last.get(f.key) === f || !FIELDS_KNOWN.has(f.key)))),
-			values: Object.fromEntries(names.slice(1).filter((n) => pos(n) >= 0).map((n) => [n, kindOf(line, last.get(n))])) };
+		const between = loose ? [] : fields.filter((f) => f.at >= end && f.at < at).map((f) => f.key);
+		return [field, !between.length ? "value" : between.every((n) => names.includes(n)) ? "order" : "extra field before it"];
 	}
-	// the same report for several lines is printed once
-	function grouped(reports) {
-		const n = new Map();
-		for (const r of reports) { const s = JSON.stringify(r); n.set(s, (n.get(s) || 0) + 1); }
-		return { unknown: [...n].slice(0, 12).map(([s, lines]) => ({ lines, ...JSON.parse(s) })), ...(n.size > 12 ? { more: n.size - 12 } : {}) };
+	function rowsReport(rows, others, rx) {
+		const spec = specOf(rx), all = rows.map(fieldsOf), rest = others.map(fieldsOf);
+		const stops = tally(rows.map((r) => stopsAt(r, spec)).filter(Boolean).map((s) => s.join(": ")));
+		const fields = Object.fromEntries(spec.names.slice(1).map((n, i) => {
+			const once = all.flatMap((f, r) => (times(f, n) === 1 ? [{ row: rows[r], ...f.find((x) => x.key === n) }] : []));
+			const fits = new RegExp(`^${spec.parts[i + 1].replace(/^\.\*\?/, "")}(?=, |$)`);
+			return [n, { rows: once.length, twice: all.filter((f) => times(f, n) > 1).length, value_ok: once.filter((f) => fits.test(f.row.slice(f.at))).length,
+				kinds: tally(once.map((f) => kind(f.value))), other_lines: rest.filter((f) => times(f, n)).length }];
+		}));
+		// one row alone does not tell what is the format and what the title
+		if (rows.length < 2) return { stops, fields, order: "unknown" };
+		const common = new Set(all[0].map((f) => f.key).filter((key) => key !== "name" && key !== "title" && all.every((f) => times(f, key) === 1)));
+		const orders = all.map((f) => f.filter((x) => common.has(x.key)).map((x) => x.key));
+		const kinds = (key) => { const k = new Set(all.map((f) => kind(f.find((x) => x.key === key).value))); return k.size === 1 ? [...k][0] : "different kinds"; };
+		return { stops, fields, order: new Set(orders.map((o) => o.join())).size > 1 ? "differs" : orders[0].map((key) => (FIELDS_KNOWN.has(key) ? key : `? (${kinds(key)})`)) };
 	}
 	const understood = (fn, out) => { try { fn(out); return true; } catch { return false; } };
-	// known fields in the lines right after an unfinished one: a line break in a title, or an entry spread over several lines
-	const following = (lines, i, entry) => {
-		const keys = [];
-		for (let j = i + 1; j < Math.min(i + 6, lines.length) && !entry.test(lines[j]); j++) keys.push(...fieldsOf(lines[j]).map((f) => f.key).filter((n) => FIELDS_KNOWN.has(n)));
-		return keys.slice(0, 20);
-	};
 
 	function accessibilityReport(out) {
 		const lines = out.split("\n"), MARK = "A11yWindow[", START = `${MARK}AccessibilityWindowInfo[title=`;
-		const reports = [];
-		let recognised = 0;
-		lines.forEach((line, i) => {
-			const at = line.indexOf(MARK);
-			if (at < 0) return;
-			const twice = line.indexOf(MARK, at + 1) >= 0, known = line.search(new RegExp(READ_WINDOW.source)) >= 0;
-			if (known) recognised++;
-			if (known && !twice) return;
-			const text = line.slice(at);
-			reports.push({ start: at === 0 ? "ok" : /^\s+$/.test(line.slice(0, at)) ? "indented" : "something before it", first_field: text.startsWith(START) ? "ok" : text.startsWith(START.slice(0, -6)) ? "not title" : "other class",
-				...(twice ? { twice } : {}), ...(text.startsWith(START) && lineReport(text, READ_WINDOW)), following: following(lines, i, /A11yWindow\[|^\s*WindowInfo\[/) });
-		});
-		const ok = [...out.matchAll(READ_WINDOW)];
-		return { understood: understood(readWindows, out), header: /^ACCESSIBILITY MANAGER/m.test(out), entries: count(out, /A11yWindow\[/g), recognised,
-			on_default_display: ok.filter((m) => m[1] === "0").length, focused: ok.filter((m) => m[1] === "0" && m[3] === "true").length, ...grouped(reports) };
+		const entries = lines.filter((l) => l.includes(MARK)), from = lines.findIndex((l) => l.includes(MARK));
+		const end = lines.findIndex((l) => /^(Window attributes|INPUT MANAGER)/.test(l)); // the other lists have fields of the same name
+		const rows = entries.map((l) => l.slice(l.indexOf(MARK))), ok = [...out.matchAll(READ_WINDOW)];
+		return { understood: understood(readWindows, out), header: /^ACCESSIBILITY MANAGER/m.test(out), entries: count(out, /A11yWindow\[/g), lines: entries.length, recognised: ok.length,
+			on_default_display: ok.filter((m) => m[1] === "0").length, focused: ok.filter((m) => m[1] === "0" && m[3] === "true").length,
+			start: tally(entries.map((l) => (l.startsWith(MARK) ? "ok" : /^\s+A11yWindow\[/.test(l) ? "indented" : "something before it"))),
+			first_field: tally(rows.map((r) => (r.startsWith(START) ? "ok" : r.startsWith(START.slice(0, -6)) ? "not title" : "another class"))),
+			...rowsReport(rows, from < 0 ? [] : lines.slice(from, end < from ? undefined : end).filter((l) => !l.includes(MARK) && !/^\s*WindowInfo\[/.test(l)), READ_WINDOW) };
 	}
 
 	// the same cuts as touchWindows; where one fails, the lines are looked for in what there is
 	function inputParts(out) {
 		const [, state = ""] = out.split(/^Input Dispatcher State(?: at time of last ANR)?:$/m);
 		const from = state.search(/^\s*Display: -?\d+$/m);
-		return { state, from, list: from < 0 ? state || out : state.slice(from) };
+		let section = "none";
+		const lines = (from < 0 ? state || out : state.slice(from)).split("\n").map((line) => ({ line, section: (section = (line.match(HEADINGS) || [null, section])[1]) }));
+		return { state, text: state || out, from, lines };
 	}
-	// the lines under "FocusedWindows", up to the next heading
-	function keyLines(text) {
-		const lines = text.split("\n"), from = lines.findIndex((l) => /^\s*FocusedWindows\b/.test(l)) + 1;
-		if (!from) return null;
-		const rest = lines.slice(from), n = rest.findIndex((l) => HEADINGS.test(l) || !/name=/.test(l));
-		return rest.slice(0, n < 0 ? 3 : Math.min(n, 3));
+	const NUMBERED = /^\s*\d+: name=/;
+	// a heading there is only one of: how often it is there, and whether as expected
+	const heading = (text, word, right) => {
+		const lines = text.split("\n").filter((l) => new RegExp(`^\\s*${word}\\b`).test(l));
+		return { lines: lines.length, as_expected: lines.filter((l) => right.test(l)).length };
+	};
+	// the entries under the only "FocusedWindows"; null = none or several such headings
+	function keyEntries(text) {
+		const lines = text.split("\n");
+		if (heading(text, "FocusedWindows", /./).lines !== 1) return null;
+		const rest = lines.slice(lines.findIndex((l) => /^\s*FocusedWindows\b/.test(l)) + 1), n = rest.findIndex((l) => HEADINGS.test(l) || !/name=/.test(l));
+		return n < 0 ? rest : rest.slice(0, n);
 	}
 	function inputReport(out) {
-		const { state, from, list } = inputParts(out), text = state || out, lines = list.split("\n");
-		const NUMBERED = /^\s*\d+: name=/, reports = [];
-		let recognised = 0, section = null;
-		lines.forEach((line, i) => {
-			section = (line.match(HEADINGS) || [null, section])[1];
-			const regions = count(line, /touchableRegion=/g), numbered = NUMBERED.test(line);
-			if (!numbered && !regions) return;
-			const known = new RegExp(INPUT_WINDOW.source).test(line);
-			if (known) recognised++;
-			if (known && numbered && regions === 1) return;
-			const at = line.search(/(^|[ ,])name=/);
-			reports.push({ section, numbered, touchableRegion: regions, ...(!numbered && /^[^\p{L}]*name=/u.test(line) ? { before_name: shape(line.slice(0, line.indexOf("name="))) } : {}),
-				...(numbered || at >= 0 ? lineReport(numbered ? line : `0: ${line.slice(line.indexOf("name=", at))}`, INPUT_WINDOW) : { order: listed(line, fieldsOf(line)) }),
-				following: following(lines, i, NUMBERED) });
-		});
-		const headed = text.split("\n"), keys = keyLines(text);
-		const heads = (rx) => [...new Set(headed.filter((l) => rx.test(l)).map((l) => shape(l.replace(rx, "").trim())))].slice(0, 5);
-		return { understood: understood(touchWindows, out), state_header: !!state,
-			display: { ok: /^\s*FocusedDisplayId: (-?\d+)$/m.test(state), after_the_word: heads(/^\s*FocusedDisplayId/) },
-			keys: { ok: /^\s*FocusedWindows:(?: <none>)?\n((?:\s*displayId=-?\d+, name='.*'\n)*)/m.test(state), heading: keys !== null, after_the_word: heads(/^\s*FocusedWindows/),
-				entries: (keys || []).map((l) => ({ ok: /^\s*displayId=-?\d+, name='.*'$/.test(l), before_name: shape(l.slice(0, l.indexOf("name=")).trim()), quoted: /name='/.test(l), ends_with_quote: /'$/.test(l) })) },
-			display_heading: { ok: from >= 0, after_the_word: heads(/^\s*Displays?\b/) }, windows_heading: count(list, /^\s*Windows:/gm),
+		const { state, text, from, lines } = inputParts(out), list = lines.map((l) => l.line).join("\n");
+		const numbered = lines.filter((l) => NUMBERED.test(l.line)), regions = lines.filter((l) => /touchableRegion=/.test(l.line));
+		const used = numbered.length ? numbered : regions, recognised = [...list.matchAll(INPUT_WINDOW)].length;
+		const row = (l) => { const at = l.search(/(^|[ ,])name=/); return NUMBERED.test(l) || at < 0 ? l : `0: ${l.slice(l.indexOf("name=", at))}`; };
+		return { understood: understood(touchWindows, out), state_heading: !!state,
+			display: { ok: /^\s*FocusedDisplayId: (-?\d+)$/m.test(state), ...heading(text, "FocusedDisplayId", /: -?\d+\r?$/) },
+			keys: { ok: /^\s*FocusedWindows:(?: <none>)?\n((?:\s*displayId=-?\d+, name='.*'\n)*)/m.test(state), ...heading(text, "FocusedWindows", /:( <none>)?\r?$/),
+				entries: tally((keyEntries(text) || []).map((l) => (/^\s*displayId=-?\d+, name='.*'\r?$/.test(l) ? "ok" : /^\s*displayId=-?\d+, name=[^']/.test(l) ? "name without quotes" : /^\s*displayId=-?\d+, name='/.test(l) ? "something after the name" : "other fields before the name"))) },
+			list: { ok: from >= 0, ...heading(text, "Displays?", /Display: -?\d+\r?$/) },
 			numbered: count(list, /^\s*\d+: name=/gm), with_region: count(list, /touchableRegion=/g), recognised,
-			numbered_ok: recognised === count(list, /^\s*\d+: name=/gm), with_region_ok: recognised === count(list, /touchableRegion=/g), ...grouped(reports) };
+			numbered_ok: recognised === count(list, /^\s*\d+: name=/gm), with_region_ok: recognised === count(list, /touchableRegion=/g),
+			rows_from: numbered.length ? "numbered lines" : "lines with touchableRegion", sections: tally(used.map((l) => l.section)),
+			...rowsReport(used.map((l) => row(l.line)), lines.filter((l) => !used.includes(l) && l.section === "Windows").map((l) => l.line), INPUT_WINDOW) };
 	}
-	// what the page's identity needs, found without the strict rules, so that one run also tells whether this phone gives it
+	// What the page's identity needs. The activity of the focused window counts only if it is certain which text is Android's: the
+	// window's whole name is known from the window manager, so what follows it in its row cannot be part of a title. And the rows
+	// must be the rows: numbered 0, 1, 2 ... under their heading, all with the same fields, nothing of them on lines in between.
+	// Anything else is "unknown"
 	function focusReport(out) {
-		const { state, list } = inputParts(out), text = state || out;
+		const { text, lines } = inputParts(out), { names } = specOf(INPUT_WINDOW);
 		const wm = [...new Set([...out.matchAll(/mCurrentFocus=(.*)/g)].map((m) => m[1].trim()))];
-		const w = wm.map((x) => x.match(/^Window\{(\S+) u\d+ (.*)\}$/)).filter(Boolean);
-		const display = (text.match(/FocusedDisplayId\D*?(-?\d+)/) || [])[1];
-		const block = (keyLines(text) || []).map((l) => l.match(/displayId=(-?\d+)\b.*? name='?(.*?)'?\s*$/)).filter(Boolean);
-		const key = (block.find((m) => m[1] === display) || [])[2];
-		const name = w.length === 1 ? `${w[0][1]} ${w[0][2]}` : key;
-		const own = name === undefined ? [] : list.split("\n").filter((l) => [`name=${name}, `, `name='${name}', `].some((n) => l.includes(n)));
-		const owner = own.length === 1 && (own[0].match(/.*applicationInfo\.name=(.*?)(?=, [\w.]+=|\r?$)/) || [])[1];
-		const title = name === undefined ? null : name.slice(name.indexOf(" ") + 1).match(/^([\w.]+)\/([\w.$]+)$/);
-		const record = owner && owner.match(/^ActivityRecord\{\S+ u\d+ ([\w.]+)\/([\w.$]+)[ }]/);
-		return { window_manager: { values: wm.length, null: wm.includes("null"), read: w.length }, dispatcher: key !== undefined, same_window: w.length === 1 && key !== undefined ? key === name : null,
-			in_list: own.length, title_is_component: !!title, owner: owner === undefined || owner === false ? "not found" : owner === "" ? "empty" : record ? "component" : "other",
-			same_component: title && record ? title[1] === record[1] && fullName(title[1], title[2]) === fullName(record[1], record[2]) : null };
+		const w = wm.length === 1 && wm[0].match(/^Window\{(\S+) u\d+ (.*)\}$/), name = w && `${w[1]} ${w[2]}`;
+		const display = heading(text, "FocusedDisplayId", /./).lines === 1 && (text.match(/^\s*FocusedDisplayId\D*(-?\d+)\s*$/m) || [])[1];
+		const keys = display && (keyEntries(text) || []).filter((l) => new RegExp(`^\\s*displayId=${display}\\b`).test(l));
+		const same_window = !name || !keys || keys.length !== 1 ? "unknown" : [`name=${name}`, `name='${name}'`].some((n) => keys[0].trim().endsWith(`, ${n}`));
+
+		const list = lines.filter((l) => l.section === "Windows").map((l) => l.line), rows = list.filter((l) => NUMBERED.test(l)), fields = rows.map(fieldsOf);
+		let next = 0; // each display has its own heading and starts at 0
+		const certain = rows.length > 0 && list.every((l) => { if (/^\s*Windows\b/.test(l)) next = 0; return !NUMBERED.test(l) || Number(l.match(/\d+/)[0]) === next++; })
+			&& !list.some((l) => !NUMBERED.test(l) && fieldsOf(l).some((f) => names.includes(f.key)))
+			&& names.every((n) => fields.every((f) => times(f, n) === times(fields[0], n) && times(f, n) <= 1));
+		const own = !name || !certain ? [] : rows.map((l) => l.replace(/^\s*\d+: name=/, "")).flatMap((l) => [`${name}, `, `'${name}', `].filter((n) => l.startsWith(n)).map((n) => l.slice(n.length)));
+		const told = own.length === 1 ? fieldsOf(own[0]).filter((f) => f.key === "applicationInfo.name") : null;
+		const owner = !told || told.length > 1 ? "unknown" : !told.length ? "missing" : ["component", "empty"].find((k) => k === kind(told[0].value)) || "other";
+		const title = name && w[2].match(/^([\w.]+)\/([\w.$]+)$/), record = owner === "component" && told[0].value.match(COMPONENT);
+		return { window_manager: wm.length !== 1 ? "unknown" : w ? "ok" : wm[0] === "null" ? "none" : "not understood", same_window, rows_certain: certain, rows_with_its_name: own.length,
+			title_is_component: name ? !!title : "unknown", owner, same_component: title && record ? title[1] === record[1] && fullName(title[1], title[2]) === fullName(record[1], record[2]) : "unknown" };
 	}
 	function formats(out) {
-		const part = (fn) => { try { return fn(out); } catch { return { failed: true }; } };
-		return { crlf: out.includes("\r\n"), denied: /Permission Denial/.test(out), accessibility: part(accessibilityReport), input: part(inputReport), focus: part(focusReport) };
+		const part = (fn) => { try { return fn(out); } catch { return "failed"; } };
+		return { crlf: out.includes("\r\n"), denied: /^\s*Permission Denial/m.test(out), accessibility: part(accessibilityReport), input: part(inputReport), focus: part(focusReport) };
 	}
 
 	// what is installed: the version, and the code for the phone that is embedded in the binary (one .dex; its header has its size)

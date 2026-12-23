@@ -9,7 +9,7 @@
 // over / behind = more windows without a tree, {title, rect, touch, touchText, frameText, config, uid, hash, a11y}, a11y = the
 // accessibility service lists it too (its content just cannot be read). To disagree with that: a11yFocus = id, inputFocus = name
 // ("" = none, null = not printed), owner = the activity the focused window belongs to ("" = none; default as its title says). inputFormat = 13 | 14 | 16 (default) | "unknown"; listFormat =
-// "unknown"; rewrite = [[expression, replacement]] = what a vendor changed in the lists; anr = the windows at the time of the last ANR are printed as well
+// "unknown"; titleTail = put after every title in that list; rewrite = [[expression, replacement]] = what a vendor changed in the lists; anr = the windows at the time of the last ANR are printed as well
 "use strict";
 const { withState } = require("./fake_state.js");
 const box = ([x, y, w, h]) => `[${x},${y}][${x + w},${y + h}]`;
@@ -24,7 +24,7 @@ function windowsOf(st) {
 function accessibility(st) {
 	const isFocused = (w) => (st.a11yFocus === undefined ? w.hash === "1a2b3c" : w.id === st.a11yFocus);
 	return "ACCESSIBILITY MANAGER (dumpsys accessibility)\n\nDisplay[0] : \n" + windowsOf(st).filter((w) => w.a11y).map((w) => (st.listFormat === "unknown" ? `A11yWindow[id=${w.id}]\n`
-		: `A11yWindow[AccessibilityWindowInfo[title=${w.title}, displayId=0, id=9, focused=true, displayId=0, id=${w.id}, taskId=4, type=TYPE_APPLICATION, layer=0, region=SkRegion((0,0,9,9)), bounds=Rect(0, 0 - 9, 9), ` +
+		: `A11yWindow[AccessibilityWindowInfo[title=${w.title}${st.titleTail || ""}, displayId=0, id=${w.id}, taskId=4, type=TYPE_APPLICATION, layer=0, region=SkRegion((0,0,9,9)), bounds=Rect(0, 0 - 9, 9), ` +
 			`focused=${isFocused(w)}, active=${isFocused(w)}, pictureInPicture=false, hasParent=false, isAnchored=false, hasChildren=false]]\nWindowInfo[WindowInfo[title=x, displayId=0, focused=true]]\n`)).join(",\n") + "\n";
 }
 function inputWindows(st) {
@@ -40,7 +40,7 @@ function input(st) {
 	const focus = st.inputFocus === undefined ? (st.focus ? `1a2b3c ${st.focus}` : "") : st.inputFocus;
 	const state = (keys, list) => `  DispatchEnabled: true\n  FocusedDisplayId: 0\n  FocusedApplications:\n    displayId=0, name='ActivityRecord{4d u0 x/.Y t42}', dispatchingTimeout=5000ms\n` +
 		(keys === null ? "" : keys ? `  FocusedWindows:\n    displayId=0, name='${keys}'\n` : "  FocusedWindows: <none>\n") + "  FocusRequests:\n    displayId=0, name='5e5e Older' result='OK'\n" +
-		`  TouchStates:\n      0: name='1a2b3c x', pointerIds=0x1, targetFlags=0x105\n  Display: 0\n    logicalSize=1200x2670\n    Windows:\n${list}  RecentQueue: length=1\n    MotionEvent, age=9ms\n`;
+		`  TouchStates:\n      0: name='1a2b3c x', pointerIds=0x1, targetFlags=0x105\n  Display: 0\n    logicalSize=1200x2670\n    Windows:\n${list}  mMaximumObscuringOpacityForTouch: 0.800000\n  DisplayTopologyGraph:\n    displayId=0, id=0\n  RecentQueue: length=1\n    MotionEvent, age=9ms\n`;
 	return `INPUT MANAGER (dumpsys input)\n\nInput Dispatcher State:\n${state(focus, inputWindows(st))}` + (st.anr
 		? `\nInput Dispatcher State at time of last ANR:\n  ANR:\n${state("dead Old", inputWindows({ focus: st.focus, roots: st.roots, over: [{ title: "Old", hash: "dead", rect: [0, 0, 1200, 2670] }] }))}` : "");
 }
