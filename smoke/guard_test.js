@@ -220,13 +220,12 @@ async function main() {
 
 	// ---- something else takes the tap, or might
 	const layer = (props, children) => node("FrameLayout", [0, 2000, 1200, 670], props, children);
-	const LIST = "androidx.recyclerview.widget.RecyclerView";
 	const withLayers = (first, ...layers) => { const p = page(); p.children.splice(first ? 0 : p.children.length, 0, ...layers); return [p]; };
 	const box = (children, props, rect = [0, 0, 1200, 2670]) => node("FrameLayout", rect, props, children);
 	const swipeList = { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 };
 	const goBack = { action: "key", key: "BACK" };
 	// empty layers do not count, whatever their number, size, nesting, class or id; the list order says nothing about what is in front
-	const EMPTY = { "one": [box()], "with an id": [box(null, { "resource-id": `${APP}:id/pop_layer` })], "a list": [box(null, { class: LIST })], "not visible": [box(null, { visible: false })],
+	const EMPTY = { "one": [box()], "with an id": [box(null, { "resource-id": `${APP}:id/pop_layer` })], "a list": [box(null, { class: "androidx.recyclerview.widget.RecyclerView" })], "not visible": [box(null, { visible: false })],
 		"over the button only": [layer({})], "ten": Array.from({ length: 10 }, () => box()), "nested": [box([box([box([box(null)]), box(null)])]), box([layer({})])], "a picture without description": [box([node("ImageView", [0, 0, 1200, 2670])])] };
 	for (const [name, layers] of Object.entries(EMPTY)) {
 		for (const first of [false, true]) {
