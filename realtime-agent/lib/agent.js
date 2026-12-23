@@ -58,7 +58,7 @@ class Agent {
 		const paid = budget.reserve(this.session.most(text));
 		if (!paid) { stop.trigger("cost", "剩余预算不够再发一次请求"); stop.check(); }
 		const r = await stop.race(this.session.ask(text, image));
-		if (!budget.settle(paid, r.usage)) throw new Halt("error", "cost_bound", "用量超过预估上限，或出现了音频输出，费用上限不再可靠");
+		if (!budget.settle(paid, r.usage)) throw new Halt("error", "cost_bound", "用量超过预估上限、出现了音频输出或数字不可用，费用上限不再可靠");
 		if (budget.reached()) { stop.trigger("cost", "到费用上限"); stop.check(); }
 		if (r.status && r.status !== "completed") throw new ModelDown(`response ${r.status}`);
 		return r;

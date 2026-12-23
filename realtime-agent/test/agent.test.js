@@ -396,16 +396,33 @@ test("the bound of a request holds for the longest answer there is; usage above 
 	assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "cost_bound", 1, 0]);
 });
 
-test("audio in the output, or output not reported as text: the bound counts on text only, so the run ends", async () => {
-	const kinds = [{ text_tokens: 30, audio_tokens: 1 }, { audio_tokens: 31 }, { text_tokens: 10 }, undefined];
-	for (const output_tokens_details of kinds) {
-		const r = await h.run(world(), [{ ...swipe, usage: { ...USAGE, output_tokens: 31, output_tokens_details } }, done]);
+test("any audio in the output, or numbers that cannot be used: the run ends, and the ledger is not lowered", async () => {
+	const inputs = { input_tokens: 1000, input_tokens_details: { audio_tokens: 7, text_tokens: 993 } };
+	const out = (output_tokens, output_tokens_details) => ({ ...inputs, output_tokens, output_tokens_details });
+	const kinds = [
+		out(31, { text_tokens: 31, audio_tokens: 1 }), // reported outright, although text alone makes up the total
+		out(31, { text_tokens: 30, audio_tokens: 1 }), out(31, { audio_tokens: 31 }), out(0, { audio_tokens: 5 }),
+		out(31, { text_tokens: 10 }), out(31, undefined), out(31, {}), // the rest is not called text
+		out(undefined, { text_tokens: 31, audio_tokens: 1 }), out(undefined, { text_tokens: 31 }), { ...out(31, { text_tokens: 31 }), input_tokens: undefined }, {}, // totals missing
+		out(31, { text_tokens: 31, audio_tokens: "1" }), out(31, { text_tokens: 31, audio_tokens: -1 }), out("31", { text_tokens: 31 }), out(31, { text_tokens: "31" }), // not counts
+		{ ...out(31, { text_tokens: 31 }), input_tokens_details: { audio_tokens: "7" } },
+	];
+	for (const usage of kinds) {
+		const r = await h.run(world(), [{ ...swipe, usage }, swipe, done]);
 		always(r);
-		assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "cost_bound", 1, 0], JSON.stringify(output_tokens_details));
+		assert.deepEqual([r.status, r.rule, h.model.asked, h.phone.touches.length], ["error", "cost_bound", 1, 0], JSON.stringify(usage));
+		const lines = fs.readFileSync(r.cfg.ledger, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+		assert.deepEqual([lines.length, lines[0].estimate, lines[1].cny >= lines[0].cny], [2, true, true], JSON.stringify(usage));
 	}
-	// booked at the audio price
+	// audio is counted at its own price, however little the numbers agree; what cost more than was booked is written down as it is
 	assert.equal(costOf({ input_tokens: 0, output_tokens: 1e6, output_tokens_details: { audio_tokens: 1e6 } }), 12);
 	assert.equal(costOf({ input_tokens: 0, output_tokens: 1e6, output_tokens_details: { text_tokens: 1e6 } }), 4.5);
+	assert.equal(costOf({ input_tokens: 0, output_tokens: 0, output_tokens_details: { audio_tokens: 1e6 } }), 12);
+	const dear = await h.run(world(), [{ ...swipe, usage: out(1e6, { audio_tokens: 1e6 }) }, done]);
+	assert.ok(dear.rule === "cost_bound" && dear.cost_cny > 12);
+	// the same without audio goes on
+	const fine = await h.run(world(), [{ ...swipe, usage: out(31, { text_tokens: 31, audio_tokens: 0 }) }, { ...swipe, usage: out(31, { text_tokens: 31, audio_tokens: null }) }, done]);
+	assert.deepEqual([fine.status, h.phone.touches.length], ["done", 2]);
 });
 
 test("the server confirms text-only output in either field: the run goes on", async () => {

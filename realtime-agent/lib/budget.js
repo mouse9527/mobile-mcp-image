@@ -8,18 +8,22 @@ const crypto = require("node:crypto");
 // CNY per million tokens: text / image in, audio in, text out, audio out
 const PRICE = { ti: 1.5, ai: 6, to: 4.5, ao: 12 };
 
-// output that is not reported as text counts as audio, the dearer kind
-function audioOut(usage) {
-	const text = (usage.output_tokens_details || {}).text_tokens;
-	return usage.output_tokens - (Number.isFinite(text) && text >= 0 ? Math.min(text, usage.output_tokens) : 0);
+// The reported numbers, or null if they are not usable: totals missing, or anything that is not a count
+function counts(usage) {
+	const u = usage || {}, i = u.input_tokens_details || {}, o = u.output_tokens_details || {};
+	const c = { input: u.input_tokens, output: u.output_tokens, audioIn: i.audio_tokens ?? 0, audioOut: o.audio_tokens ?? 0, textOut: o.text_tokens ?? 0 };
+	return Object.values(c).every((v) => Number.isSafeInteger(v) && v >= 0) ? c : null;
 }
 
+// Audio in the output: what is reported as such, and whatever is not reported as text. The larger of the two, the numbers need
+// not add up
+const audioOut = (c) => Math.max(c.audioOut, c.output - c.textOut);
+
 function costOf(usage) {
-	const n = (v) => (Number.isFinite(v) && v >= 0 ? v : 0);
-	if (!usage || !Number.isFinite(usage.input_tokens) || !Number.isFinite(usage.output_tokens)) return null;
-	const ai = Math.min(n((usage.input_tokens_details || {}).audio_tokens), usage.input_tokens);
-	const ao = audioOut(usage);
-	return ((usage.input_tokens - ai) * PRICE.ti + ai * PRICE.ai + (usage.output_tokens - ao) * PRICE.to + ao * PRICE.ao) / 1e6;
+	const c = counts(usage);
+	if (!c) return null;
+	const ao = audioOut(c);
+	return (Math.max(c.input - c.audioIn, 0) * PRICE.ti + c.audioIn * PRICE.ai + Math.max(c.output - ao, 0) * PRICE.to + ao * PRICE.ao) / 1e6;
 }
 
 class Budget {
@@ -59,13 +63,15 @@ class Budget {
 		return { id, cny };
 	}
 
-	// -> does the bound still hold? Not if the request cost more than was booked for it, and not if there was audio in the
-	// output: the bound counts on text only. Then nothing more may be sent
+	// -> does the bound still hold? It counts on text only, so not if there is any audio in the output or if the numbers are
+	// unusable, and not if the request cost more than was booked for it. Then nothing more may be sent, and what was booked is
+	// at most raised, never lowered. No usage at all (a request that was cut off): stays booked at its bound
 	settle(booked, usage) {
-		const cny = costOf(usage);
-		if (cny === null) return true; // stays booked at its bound
-		this.write(booked.id, cny, { in: usage.input_tokens, out: usage.output_tokens });
-		return cny <= booked.cny && audioOut(usage) === 0;
+		if (usage === undefined || usage === null) return true;
+		const c = counts(usage), cny = costOf(usage);
+		const ok = c !== null && audioOut(c) === 0 && cny <= booked.cny;
+		this.write(booked.id, ok ? cny : Math.max(booked.cny, cny || 0), { in: usage.input_tokens, out: usage.output_tokens });
+		return ok;
 	}
 }
 
