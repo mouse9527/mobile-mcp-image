@@ -8,10 +8,11 @@
 // It asks the DeviceServer the same question `mobilecli dump ui --format raw --full` makes the daemon ask. mobilecli's daemon
 // is only checked, not used: read_ms is therefore without the time mobilecli itself takes.
 //
-// Prints counts, classes, resource ids, window names and positions, no texts. "trees" = the windows whose content was read,
-// "touch" = the windows that take touches, front to back; "page" = the tree of the focused window (null: phone_act would refuse
-// everything). "taps" = what phone_act would answer for the middle of every clickable element of the page; "texts" = the same
-// for every text, with the element that takes the tap named as receiver.
+// Prints counts and positions only. Nothing an app can choose is printed, however harmless it looks: no texts, window titles or
+// resource ids, and of classes only those of Android itself. "listed" = how many windows Android lists, "trees" = those whose
+// content was read, "touch" = the windows that take touches, front to back; "page" = the tree of the focused window (null:
+// phone_act would refuse everything, "why" says why). "taps" = what phone_act would answer for the middle of every clickable
+// element of the page; "texts" = the same for every text, with the element that takes the tap named as receiver.
 // On failure: {ok: false, step, reason}, both from fixed lists. Never an error text: it may hold screen content or addresses.
 /* global cliPath, snapshot, checkTap, chain, centre */
 (async () => {
@@ -86,9 +87,10 @@
 
 	step = "judge";
 	const els = s.elements;
+	const kind = (type) => (/^androidx?(\.[A-Za-z]+2?)+$/.test(type) ? type : "(other)");
 	const trees = els.filter((e) => e.parent === null).map((root) => {
 		const own = els.filter((e) => e.window === root.window);
-		return { window: root.window, type: root.type, rect: root.rect, elements: own.length, clickable: own.filter((e) => e.clickable).length, focused: own.filter((e) => e.focused).length };
+		return { window: root.window, type: kind(root.type), rect: root.rect, elements: own.length, clickable: own.filter((e) => e.clickable).length, focused: own.filter((e) => e.focused).length };
 	});
 	const inWay = new Map();
 	const verdicts = (list) => {
@@ -100,11 +102,10 @@
 		}
 		return n;
 	};
-	// a window title may be any text: only what looks like a component or a system name
-	const touch = s.windows.map((w) => ({ ...w, name: /^[\w.$:\/#-]+( [\w.$:\/#-]+)?$/.test(w.name) ? w.name : "(other)" }));
+	const touch = s.windows.map((w) => ({ rect: w.rect, touch: w.touch, focused: w.focused, same_app: w.same_app }));
 	const shown = els.filter((e) => e.window === s.page && e.visible !== false && e.rect[2] > 0 && e.rect[3] > 0);
 	const taps = verdicts(shown.filter((e) => e.clickable));
 	const texts = verdicts(shown.filter((e) => e.text));
-	const top = [...inWay].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([e, times]) => ({ times, type: e.type, id: e.id, rect: e.rect, clickable: !!e.clickable, visible: e.visible !== false }));
-	console.log(JSON.stringify({ ok: true, app_page: !!s.app.package, stable: s.stable, read_ms: s.read_ms, focus_ms: s.focus_ms, page: s.page, trees, touch, taps, texts, in_the_way: top }, null, 1));
+	const top = [...inWay].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([e, times]) => ({ times, type: kind(e.type), rect: e.rect, clickable: !!e.clickable, visible: e.visible !== false }));
+	console.log(JSON.stringify({ ok: true, app_page: !!s.app.package, stable: s.stable, read_ms: s.read_ms, focus_ms: s.focus_ms, page: s.page, why: s.why, listed: s.listed.length, trees, touch, taps, texts, in_the_way: top }, null, 1));
 })();

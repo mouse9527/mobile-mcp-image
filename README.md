@@ -167,8 +167,8 @@ to the phone) or `unknown` (sent, not confirmed: read the screen again, do not s
 MCP error (`isError`).
 
 **`phone_screen(device)`** → `screen`: `app` (`package`, `activity`, `window` = the window with the input focus), `stable`
-(`false`: another window got the focus while reading), `page` (the `window` number of the focused window in `elements`;
-`null`: it was not read, or is not where the tree says), `windows` and `elements`.
+(`false`: the focus or the windows changed while reading), `page` (the `window` number of the focused window in `elements`;
+`null`: not known, `page_why` says why), `windows` and `elements`.
 
 `windows`: every window that takes touches, front to back, from Android's input dispatcher: `name`, `rect`, `touch` (its
 touchable rectangles), `focused`, `same_app` (same app as the focused one). Windows whose content cannot be read are listed here
@@ -199,6 +199,10 @@ although they are missing in `elements`. Not numbered like `elements`.
   tells this one.
 - `target` (fields `text`, `label`, `id`, `type`, `rect`; all given ones must be equal) must match one element of the focused
   window. Required for everything but `BACK`. `x`, `y` (on the target; default its centre) is where to tap or start the swipe.
+- The tree of the focused window is found by the list of windows Android's accessibility service keeps, which is the one
+  mobilecli walks: same order, the focused one marked. If the content of any window in it could not be read, the numbers do not
+  match and everything is refused (`window_unread`); position and size are never used to guess.
+- The focused window must be the same before and after reading, and be the one the input dispatcher sends keys to.
 - That point must belong to the focused window: the first window of `windows` whose `touch` contains it. This also finds popups
   and floating layers whose content cannot be read. Nothing in other windows can be tapped (keys, popups without focus).
 - Any element of the same window at that point that neither contains the target nor is contained in it is a refusal,
@@ -226,11 +230,12 @@ mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
 | What changes between reading and the tap arriving (`check_ms` plus part of `act_ms`; not measured on a phone). Windows are looked at last, elements before them | A layer or moved content in the same window is missed; a window appearing after the last look too |
 | What a swipe passes over after its start, and what `BACK` does in the app | Only the start point and the page are checked |
 | Windows that only watch touches (`SPY`, e.g. the system's gesture navigation) can take a gesture over | A swipe starting at the edge of the screen may become a system gesture |
+| Which window it is whose content could not be read | Refused (`window_unread`) as long as Android lists any such window, also one far from the target |
 | Landscape: the window list is in portrait coordinates | Refused (`window_unread`) |
-| A phone whose `dumpsys input` looks different, or mobilecli falling back to `uiautomator dump` (one window) | Reading fails; nothing is sent |
+| A phone whose `dumpsys input` or `dumpsys accessibility` looks different, in a single line, or mobilecli falling back to `uiautomator dump` (one window) | Reading fails; nothing is sent |
 
 To check this on a real phone without deploying anything or touching the screen: `smoke/guard_probe.js` (one reading, prints
-counts, window names and positions, no texts). It runs neither `adb` nor `mobilecli`, because these start or replace their
+counts and positions, nothing an app can name itself). It runs neither `adb` nor `mobilecli`, because these start or replace their
 servers when missing or outdated; it only talks to servers that are already up, and stops with a fixed `step` / `reason` otherwise.
 
 Logs: one `guard` event per call with outcome, reason and timings, never texts, ids or positions.

@@ -12,6 +12,10 @@
 //   - which WINDOW gets a touch: `dumpsys input` lists the windows of the input dispatcher front to back with their touchable
 //     regions, and the first one containing the point gets it (InputDispatcher findTouchedWindowAt). Windows whose content
 //     cannot be read, which mobilecli leaves out without a word, are in that list
+//   - which TREE is the focused window: `dumpsys accessibility` prints the very list mobilecli walks (AccessibilityWindowManager
+//     getWindowListLocked), in the same order, with ids and the focused one marked. As many trees as windows in it = none was
+//     left out, so tree n is window n. Position and size never decide that
+//   - texts an app can choose (window titles) are never taken for the app's identity: the package comes from the ActivityRecord
 //   - parent / child is real nesting. An ancestor of the target is its container, never something lying over it
 //   - siblings are sorted by POSITION, not by what is in front (ViewGroup.ChildListForAccessibility), and mobilecli does not
 //     pass on the drawing order. So an element of the same window that covers the point without being related to the target
@@ -51,54 +55,77 @@ const COMMANDS = {
 	},
 };
 
-// The focused window. Named by its activity for an app's page and its dialogs; anything else (notification shade, popup, "not
-// responding" dialog) has another name and is reported without package. mobilecli's own query would name the app BEHIND it.
-// touch: also the windows that take touches, from the same command, so that the list is never older than the focus
+// What Android says about its windows. Three lists from one command, in this order; the focus is in the first and in the last,
+// so if both name the same window it had the focus in between:
+//   dumpsys window displays   the focused window and the app it belongs to
+//   dumpsys accessibility     the windows mobilecli reads (see above)
+//   dumpsys input             (touch) the windows that take touches, and which one gets the keys
+// The focused window is named by its activity for an app's page and its dialogs; anything else (notification shade, popup, "not
+// responding" dialog) has another name and is reported without package. mobilecli's own query would name the app BEHIND it
 async function focusedWindow(device, via, touch) {
 	for (const until = Date.now() + FOCUS_WAIT; ;) {
-		const r = await via.shell(device, `dumpsys window displays${touch ? "; dumpsys input" : ""}`);
+		const r = await via.shell(device, `dumpsys window displays; dumpsys accessibility${touch ? "; dumpsys input" : ""}`);
 		if (!r.ok) throw fail("focus_failed", `读不到前台窗口：${r.err.trim().slice(0, 200)}`); // never r.out: it may be screen content
-		const found = [...new Set([...r.out.matchAll(/mCurrentFocus=(Window\{.*\})/g)].map((m) => m[1]))];
-		if (found.length || Date.now() >= until) {
-			const window = found.length === 1 ? found[0] : null; // two displays with a focus each: not known which one counts
+		const found = new Map([...r.out.matchAll(/mCurrentFocus=(Window\{.*\})\n\s*mFocusedApp=(.*)/g)].map((m) => [m[1], m[2]]));
+		if (found.size || Date.now() >= until) {
+			const [window, record] = found.size === 1 ? [...found][0] : [null, ""]; // two displays with a focus each: not known which one counts
 			const m = window && window.match(/^Window\{\S+ u\d+ ([\w.]+)\/([\w.$]+)\}$/);
-			const app = { package: m ? m[1] : null, activity: m ? fullName(m[1], m[2]) : null, window };
-			return { app, windows: touch ? touchWindows(r.out, window) : null };
+			const owner = record.match(/^ActivityRecord\{\S+ u\d+ ([\w.]+)\//);
+			const known = m && owner && owner[1] === m[1]; // the window's name alone is a title, which any app can set
+			const app = { package: known ? m[1] : null, activity: known ? fullName(m[1], m[2]) : null, window };
+			return { app, listed: readWindows(r.out), ...(touch ? touchWindows(r.out, window) : {}) };
 		}
 		await sleep(200);
 	}
 }
+const count = (s, rx) => [...s.matchAll(rx)].length;
+const unknownFormat = (what) => fail("windows_format", `读不出系统的窗口清单（${what} 的格式不认识）`);
 
-// The input dispatcher's windows on the display of the focused one, front to back: {name, rect, touch: [rect], focused?,
-// same_app?}. Left out like the dispatcher does: invisible ones and spies (they only watch); a window that takes no touches is
-// kept only if it is the focused one. Both write "<hash> <title>" of the same window: Window{hash u0 title} = name "hash title"
-const INPUT_WINDOW = /^\s*\d+: name='?(.*?)'?, id=-?\d+, displayId=(-?\d+), inputConfig=(.*?), alpha=.*?, frame=(\[\S*\]), .*?touchableRegion=(\S+), ownerPid=\S+, ownerUid=(\d+)/gm;
-const rects = (s) => [...s.matchAll(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/g)].map((m) => m.slice(1).map(Number)).map(([l, t, r, b]) => [l, t, r - l, b - t]);
-function touchWindows(out, focusedName) {
-	const lines = [...out.matchAll(INPUT_WINDOW)];
-	// a line that is not understood may be the window that matters
-	if (!lines.length || lines.length !== [...out.matchAll(/, inputConfig=.*, touchableRegion=/g)].length) throw fail("windows_format", "读不出系统的触摸窗口清单（dumpsys input 的格式不认识）");
-	const all = lines.filter((m) => !/\b(NOT_VISIBLE|SPY)\b/.test(m[3])).map((m) => ({ name: m[1], display: m[2],
-		rect: rects(m[4])[0], touch: /\bNOT_TOUCHABLE\b/.test(m[3]) ? [] : rects(m[5]), uid: m[6] }));
-	const hash = String(focusedName).match(/^Window\{(\S+) /);
-	const mine = all.filter((w) => hash && w.name.startsWith(`${hash[1]} `));
-	const focus = mine.length === 1 ? mine[0] : null;
-	return all.filter((w) => w === focus || (w.touch.length && (!focus || w.display === focus.display)))
-		.map((w) => ({ name: w.name, rect: w.rect, touch: w.touch, ...(w === focus ? { focused: true } : {}), ...(focus && w.uid === focus.uid ? { same_app: true } : {}) }));
+// The list mobilecli walks: {id, focused}, topmost first, of the default display. Ids are never given twice
+const READ_WINDOW = /^A11yWindow\[AccessibilityWindowInfo\[title=.*, displayId=(-?\d+), id=(-?\d+), taskId=-?\d+, type=\S+, layer=-?\d+, region=.*, bounds=.*, focused=(true|false), active=(?:true|false), /gm;
+function readWindows(out) {
+	const lines = [...out.matchAll(READ_WINDOW)];
+	if (!lines.length || lines.length !== count(out, /A11yWindow\[/g)) throw unknownFormat("dumpsys accessibility");
+	return lines.filter((m) => m[1] === "0").map((m) => ({ id: m[2], focused: m[3] === "true" }));
 }
 
-// Which root of the tree is the focused window: mobilecli gives no window names, so by position on the screen. Several windows
-// may have the same one; those Android reports (it leaves out what lies entirely under the focused window) must then all have a
-// root, in the same order. Otherwise the focused window may be the one that could not be read: null
-const same = (a, b) => a.every((v, i) => v === b[i]);
-const inside = (a, b) => a[0] >= b[0] && a[1] >= b[1] && a[0] + a[2] <= b[0] + b[2] && a[1] + a[3] <= b[1] + b[3];
-function pageWindow(windows, els) {
-	const at = windows.findIndex((w) => w.focused);
-	if (at < 0) return null;
-	const focus = windows[at];
-	const alike = windows.filter((w, i) => same(w.rect, focus.rect) && !(i > at && w.touch.every((t) => focus.touch.some((f) => inside(t, f)))));
-	const roots = els.filter((e) => e.parent === null && same(e.rect, focus.rect));
-	return roots.length === alike.length ? roots[alike.indexOf(focus)].window : null;
+// The input dispatcher's windows on the focused display, front to back: {name, rect, touch: [rect], focused?, same_app?}. Left
+// out like the dispatcher does: invisible ones and spies (they only watch); a window that takes no touches is kept only if it is
+// the focused one. agrees = the dispatcher sends keys to the window called `focused` above. Both write "<hash> <title>" of the
+// same window: Window{hash u0 title} = name "hash title". Every line must be understood down to the last rectangle: the one that
+// is not may be the window that matters
+const BOX = "\\[-?\\d+,-?\\d+\\]\\[-?\\d+,-?\\d+\\]";
+const INPUT_WINDOW = new RegExp(`^\\s*\\d+: name=('?)(.*)\\1, id=-?\\d+, displayId=(-?\\d+), inputConfig=(.*?), alpha=.*?, frame=(${BOX}), .*?` +
+	`touchableRegion=(<empty>|${BOX}(?:\\|${BOX})*), ownerPid=\\S+, ownerUid=(\\d+), `, "gm");
+const rects = (s) => [...s.matchAll(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/g)].map((m) => m.slice(1).map(Number)).map(([l, t, r, b]) => [l, t, r - l, b - t]);
+function touchWindows(out, focused) {
+	// after the current state comes the one at the time of the last ANR, with windows long gone
+	const [, state = ""] = out.split(/^Input Dispatcher State(?: at time of last ANR)?:$/m);
+	const display = state.match(/^\s*FocusedDisplayId: (-?\d+)$/m);
+	const keys = state.match(/^\s*FocusedWindows:(?: <none>)?\n((?:\s*displayId=-?\d+, name='.*'\n)*)/m);
+	const list = state.slice(state.search(/^\s*Display: -?\d+$/m));
+	const lines = [...list.matchAll(INPUT_WINDOW)];
+	if (!display || !keys || !lines.length || lines.length !== count(list, /^\s*\d+: name=/gm) || lines.length !== count(list, /touchableRegion=/g)) throw unknownFormat("dumpsys input");
+	const target = [...keys[1].matchAll(/displayId=(-?\d+), name='(.*)'\n/g)].find((m) => m[1] === display[1]);
+	const all = lines.filter((m) => m[3] === display[1] && !/\b(NOT_VISIBLE|SPY)\b/.test(m[4])).map((m) => ({ name: m[2],
+		rect: rects(m[5])[0], touch: /\bNOT_TOUCHABLE\b/.test(m[4]) ? [] : rects(m[6]), uid: m[7] }));
+	const mine = all.filter((w) => target && w.name === target[2]);
+	const focus = mine.length === 1 ? mine[0] : null;
+	const w = String(focused).match(/^Window\{(\S+) u\d+ (.*)\}$/);
+	return { agrees: !!(focus && w && focus.name === `${w[1]} ${w[2]}`), windows: all.filter((x) => x === focus || x.touch.length)
+		.map((x) => ({ name: x.name, rect: x.rect, touch: x.touch, ...(x === focus ? { focused: true } : {}), ...(focus && x.uid === focus.uid ? { same_app: true } : {}) })) };
+}
+
+// The tree of the focused window: {page} or {page: null, why}. Its rectangle is compared as well, but only to refuse: another one
+// means that the window has moved since, or that the screen is rotated (the dispatcher's list is in portrait coordinates)
+function pageWindow(listed, windows, els) {
+	const no = (why) => ({ page: null, why });
+	const roots = els.filter((e) => e.parent === null);
+	if (roots.length !== listed.length) return no(`系统列出 ${listed.length} 个窗口，只读到 ${roots.length} 个的内容，不能确定读到的是哪一个`);
+	if (listed.filter((w) => w.focused).length !== 1) return no("读到的窗口里没有一个标明有焦点");
+	const at = listed.findIndex((w) => w.focused), focus = windows.find((w) => w.focused);
+	if (!focus || !focus.rect.every((v, i) => v === roots[at].rect[i])) return no("有焦点的窗口的位置和读到的内容对不上：可能正在移动，或屏幕是横的");
+	return { page: at };
 }
 const fullName = (pkg, activity) => (activity.startsWith(".") ? pkg + activity : activity);
 
@@ -129,14 +156,16 @@ function flatten(roots) {
 	return els;
 }
 
-// The elements belong to the focused window only if the same window has the focus before and after they are read (stable)
+// stable: before and after the elements were read the same window had the focus and the same windows were listed, and the input
+// dispatcher agrees on the focus
 async function snapshot(device, via = COMMANDS) {
 	const t = Date.now();
-	const before = (await focusedWindow(device, via)).app;
+	const before = await focusedWindow(device, via);
 	const elements = await dump(device, via);
 	const read = Date.now();
-	const { app, windows } = await focusedWindow(device, via, true);
-	return { app, stable: app.window !== null && app.window === before.window, page: pageWindow(windows, elements), windows, elements, read_ms: read - t, focus_ms: Date.now() - read };
+	const { app, listed, windows, agrees } = await focusedWindow(device, via, true);
+	const stable = app.window !== null && app.window === before.app.window && agrees && JSON.stringify(listed) === JSON.stringify(before.listed);
+	return { app, stable, ...pageWindow(listed, windows, elements), listed, windows, elements, read_ms: read - t, focus_ms: Date.now() - read };
 }
 async function look(device, log) {
 	try { return await snapshot(device); } catch (e) {
@@ -158,10 +187,10 @@ const centre = ({ rect: [x, y, w, h] }) => [x + Math.floor(w / 2), y + Math.floo
 function checkPage(snap, expect) {
 	const { app, stable, page, elements } = snap;
 	if (!app.package) return ["focus_not_app", `当前有焦点的不是 App 页面：${app.window || "没有窗口有焦点"}`];
-	if (!stable) return ["screen_changing", "读界面的过程中窗口换了"];
+	if (!stable) return ["screen_changing", "读界面的过程中窗口或焦点换了"];
 	if (app.package !== expect.app) return ["app_changed", `前台是 ${app.package}`];
 	if (app.activity !== fullName(expect.app, expect.activity)) return ["page_changed", `当前页面是 ${app.activity}`];
-	if (page === null) return ["window_unread", "有焦点的窗口和读到的内容对不上：可能没读到它，或窗口正在移动，或屏幕是横的"];
+	if (page === null) return ["window_unread", snap.why];
 	// one activity shows many pages, and what is expected may still be there under something else: only what is in the focused
 	// window with nothing over it counts
 	for (const [i, sel] of expect.elements.entries()) {
@@ -291,7 +320,7 @@ function plan(a, snap) {
 	return a.action === "type" ? { tool: "mobile_type_keys", args: { text: a.text }, target } : { tool: "mobile_press_button", args: { button: a.key }, target };
 }
 
-const view = ({ app, stable, page, windows, elements }) => ({ app, stable, page, windows, elements });
+const view = ({ app, stable, page, why, windows, elements }) => ({ app, stable, page, ...(why ? { page_why: why } : {}), windows, elements });
 
 // send(tool, args) -> {ok, text}: the mobile-mcp tool call. stopped() -> why the action must not be sent any more, or null
 async function act(a, { send, stopped, log }) {
@@ -345,7 +374,7 @@ const selector = (description) => ({ type: "object", description, additionalProp
 const DEVICE = { type: "string", description: "设备 id，来自 mobile_list_available_devices" };
 const TOOLS = [
 	{ name: "phone_screen", description: "给程序用的界面结构（JSON），平时看界面仍用 mobile_list_elements_on_screen。screen.app = 有焦点的窗口；screen.stable = false 表示读的过程中窗口换了；" +
-		"screen.page = 有焦点的窗口在 elements 里的 window 号，null = 没读到或对不上；screen.windows = 系统里接收触摸的窗口，从前到后（name、rect、touch 可触摸区域、focused、same_app），内容读不到的窗口也在里面；" +
+		"screen.page = 有焦点的窗口在 elements 里的 window 号，null = 对不上，原因在 page_why；screen.windows = 系统里接收触摸的窗口，从前到后（name、rect、touch 可触摸区域、focused、same_app），内容读不到的窗口也在里面；" +
 		"screen.elements 每项：i 序号（只在这一次有效，不是 @ref）、parent 包含它的元素、window 所在窗口（0 = 最上面，键盘也算一个窗口）、type、text、label、hint、id、rect [x,y,宽,高]，" +
 		"clickable / editable / focused / selected / checked 只在为真时出现，enabled / visible 只在为假时出现。同一窗口里没有包含关系又重叠的元素，不提供谁在上面。",
 		inputSchema: { type: "object", properties: { device: DEVICE }, required: ["device"] }, annotations: { readOnlyHint: true } },

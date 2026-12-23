@@ -17,6 +17,7 @@ const ENV = { ...process.env, FAKE_PHONE_STATE: STATE, WAKE_ADB: path.join(__dir
 	WAKE_SETTLE_MS: "1", WAKE_CONFIRM_MS: "1", LEASE_HOST: "127.0.0.1", LEASE_WAIT_S: "0.3", LEASE_IDLE_S: "2", LEASE_SESSION_FIRST_IDLE_S: "2" };
 const UP = 18942, ON = 18943, OFF = 18944, AUTH = 18945;
 const DEV = "phone.lan:5555", APP = "com.shop.app", PAGE = "com.shop.app.MainActivity", FOCUS = `${APP}/${PAGE}`;
+const FULL_SCREEN = [0, 0, 1200, 2670];
 const SECRET = "一段界面文字";
 const kids = [];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -252,7 +253,11 @@ async function main() {
 	const FULL = [0, 0, 1200, 2670], LAYER = [0, 100, 1200, 2570];
 	for (const [name, args] of [["tap", tapBuy], ["swipe", swipe], ["back", back]]) {
 		setPhone([page()], { over: [{ title: "PopupWindow:9f", rect: FULL, config: "NOT_FOCUSABLE" }] });
-		await refused(`${name}: exactly as large as the page: not known which of the two was read`, "window_unread", args);
+		await refused(`${name}: unread layer as large as the page`, "page_covered", args);
+		setPhone([page()], { over: [{ title: "PopupWindow:9f", rect: LAYER, config: "NOT_FOCUSABLE", a11y: true }] });
+		r = await refused(`${name}: listed, but its content was not read`, "window_unread", args);
+		assert.match(r.detail, /2 个窗口，只读到 1 个/);
+		assert.deepStrictEqual([r.screen.page, r.screen.page_why], [null, r.detail]);
 		setPhone([page()], { over: [{ title: "PopupWindow:9f", rect: LAYER, config: "NOT_FOCUSABLE" }] });
 		r = await refused(`${name}: unread layer over the whole page`, "page_covered", args);
 		assert.match(r.detail, /PopupWindow:9f/);
@@ -275,19 +280,54 @@ async function main() {
 	ok("window that cannot be read (popup, floating layer) over the point or the page: nothing sent; ones that take no touches do not matter");
 
 	// ---- the tree of the focused window must be known, not one behind it
-	setPhone([page()], { at: -1, over: [{ title: FOCUS, hash: "1a2b3c", rect: [100, 800, 1000, 1000], uid: 10200 }] });
-	for (const args of [tapBuy, swipe, back]) await refused("focused dialog unread", "window_unread", args);
+	const dialog = (rect, more) => ({ title: FOCUS, hash: "1a2b3c", rect, uid: 10200, ...more });
+	const inset = page(); // the root of the page is smaller than its window and exactly as large as the dialog
+	inset.rect = { x: 0, y: 100, width: 1200, height: 2570 };
+	for (const a11y of [true, false]) {
+		for (const [name, roots, more] of [
+			["small dialog", [page()], { over: [dialog([100, 800, 1000, 1000], { a11y })] }],
+			["as large as the page", [page()], { over: [dialog(FULL, { a11y, touch: [[0, 1300, 1200, 1370]] })] }],
+			["as large as the root of the page", [inset], { over: [dialog(LAYER, { a11y })], frames: { 0: FULL } }],
+			["focus reported late", [page()], { over: [dialog([100, 800, 1000, 1000], { a11y })], a11yFocus: 20 }],
+		]) {
+			for (const args of [tapBuy, swipe, back]) {
+				setPhone(roots, { at: -1, ...more });
+				await refused(`focused dialog unread: ${name}`, "window_unread", args);
+			}
+		}
+	}
+	setPhone([page()], { at: -1, over: [dialog(FULL, { a11y: true })] });
 	assert.strictEqual(json(await call("phone_screen", { device: DEV })).screen.page, null);
-	setPhone([page()], { at: -1, over: [{ title: FOCUS, hash: "1a2b3c", rect: FULL, touch: [[0, 1300, 1200, 1370]], uid: 10200 }], behind: [] });
-	await refused("focused layer as large as the page unread", "window_unread", tapBuy);
+	setPhone([page()], { a11yFocus: 99 });
+	await refused("no listed window has the focus", "window_unread", tapBuy);
 	setPhone([page(), root([buy({ text: "后面的按钮" })])], { at: 0, regions: { 0: [[0, 0, 1200, 2600]] } });
 	r = await act(tapBuy);
 	assert.deepStrictEqual([r.outcome, r.screen.page], ["done", 0], "two of the same size, both read: told apart by their order");
 	setPhone([page(), root([buy({ text: "后面的按钮" })])], { at: 0, regions: { 0: [[0, 0, 1200, 2600]] } });
 	await refused("target only in the window behind", "target_not_found", { action: "tap", target: { text: "后面的按钮" } });
-	setPhone([page()], { at: -1, over: [{ title: FOCUS, hash: "1a2b3c", rect: [0, 0, 2670, 1200] }] });
+	setPhone([page()], { frames: { 0: [0, 0, 2670, 1200] } });
 	await refused("rotated", "window_unread", tapBuy);
 	ok("focused window not read, or not where the tree says: nothing sent");
+
+	// ---- the focus: the same window in every list, before and after
+	const typeNew = { action: "type", target: { id: `${APP}:id/search` }, text: "新词" };
+	const focusedPage = root([field(), node("RecyclerView", [0, 250, 1200, 2100], {}, [card()]), buy()]);
+	const shade = { title: "Shade", hash: "77", rect: [0, 0, 1200, 60] }; // away from everything the caller names
+	for (const args of [tapBuy, swipe, back, typeNew]) {
+		for (const inputFocus of ["77 Shade", "1a2b3c Other title", ""]) {
+			setPhone([focusedPage], { over: [shade], inputFocus });
+			await refused(`${args.action}: keys go to "${inputFocus}"`, "screen_changing", args);
+		}
+		setPhone([focusedPage], { inputFocus: null });
+		await refused(`${args.action}: focus not printed`, "read_failed", args);
+		setPhone([focusedPage], { afterDump: { over: [{ ...shade, a11y: true }] } });
+		await refused(`${args.action}: a window came while reading`, "screen_changing", args);
+		setPhone([focusedPage], { over: [shade] });
+		assert.strictEqual((await act(args)).outcome, "done", args.action);
+	}
+	setPhone([page()], { focusedApp: "com.other.app/.Main" });
+	await refused("another app's window called like this app's page", "focus_not_app", tapBuy);
+	ok("focus moved between the lists, windows changed while reading, window with a borrowed title: nothing sent (tap, swipe, back, type)");
 
 	// ---- the page itself: one activity shows many
 	const popup = (...children) => node("FrameLayout", [0, 900, 1200, 900], {}, children);
@@ -312,7 +352,17 @@ async function main() {
 	await refused("unknown format", "read_failed", tapBuy);
 	setPhone([page()], { over: [{ ...low, title: "two\nlines" }] });
 	await refused("a line that is not understood", "read_failed", tapBuy);
-	ok("window list of Android 13 to 16; not understood, even one line of it: nothing sent");
+	for (const broken of [{ touchText: "Region((0,1000,1200,2670))" }, { touchText: "[0,1000][1200,2670]|(1,2)" }, { touchText: "[0.5,1000.0][1200.0,2670.0]" }, { touchText: "" }, { frameText: "[0,1000]" }]) {
+		setPhone([page()], { over: [{ ...low, ...broken }] });
+		await refused(`not understood: ${JSON.stringify(broken)}`, "read_failed", tapBuy);
+	}
+	for (const more of [{ listFormat: "unknown" }, { over: [{ ...low, title: "two\nlines", a11y: true, touch: [] }] }]) {
+		setPhone([page()], more);
+		await refused("accessibility list not understood", "read_failed", tapBuy);
+	}
+	setPhone([page()], { anr: true });
+	assert.strictEqual((await act(tapBuy)).outcome, "done", "the windows at the time of the last ANR do not count");
+	ok("window list of Android 13 to 16; not understood, even one rectangle of it: nothing sent; the list of the last ANR is ignored");
 
 	// ---- swipe, back, type
 	setPhone([page()]);
@@ -485,7 +535,7 @@ async function probeTests() {
 	fs.writeFileSync(adbTrap, setsTrap);
 	fs.writeFileSync(path.join(home, "package.json"), JSON.stringify({ version: "1.0.21" }));
 	const LEAK = `${SECRET} ${DEV} 192.0.2.7:41234`; // in every error the fakes give
-	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词"];
+	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词", "8899", APP];
 	const asked = [];
 	let w; // what is there in this case
 
@@ -538,13 +588,16 @@ async function probeTests() {
 		return { code: r.code, ...JSON.parse(r.stdout) };
 	};
 
-	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200]))], { over: [{ title: SECRET, rect: [0, 100, 1200, 100] }] });
+	// what an app can name itself may look like an identifier and still be somebody's order or address
+	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200], { class: "com.shop.app.User_8899", "resource-id": `${APP}:id/addr_8899` }))],
+		{ over: [{ title: "order_8899", rect: [0, 100, 1200, 100] }, { title: SECRET, rect: [0, 0, 9, 9] }] });
 	const found = await probe();
-	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.trees.length, found.touch.map((x) => x.name)], [0, true, true, true, 0, 1, ["(other)", `1a2b3c ${FOCUS}`]]);
+	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.listed, found.trees.length, found.touch], [0, true, true, true, 0, 1, 1, [
+		{ rect: [0, 100, 1200, 100], touch: [[0, 100, 1200, 100]] }, { rect: [0, 0, 9, 9], touch: [[0, 0, 9, 9]] }, { rect: FULL_SCREEN, touch: [FULL_SCREEN], focused: true, same_app: true }]]);
 	assert.deepStrictEqual([found.taps, found.texts], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
-	assert.deepStrictEqual(found.in_the_way.map((x) => [x.rect, x.times]), [[[0, 2380, 1200, 200], 2]]);
+	assert.deepStrictEqual(found.in_the_way, [{ times: 2, type: "(other)", rect: [0, 2380, 1200, 200], clickable: false, visible: true }]);
 	assert.deepStrictEqual(asked, ["device.version", "device.dump.ui"]);
-	assert.deepStrictEqual(state().calls, [`-s ${DEV} shell dumpsys window displays`, `-s ${DEV} shell dumpsys window displays; dumpsys input`], "one reading, nothing else");
+	assert.deepStrictEqual(state().calls, [`-s ${DEV} shell dumpsys window displays; dumpsys accessibility`, `-s ${DEV} shell dumpsys window displays; dumpsys accessibility; dumpsys input`], "one reading, nothing else");
 	ok("guard_probe.js: one reading through the servers that are there; adb and mobilecli are not run; no texts printed");
 
 	const nothing = path.join(dir, "nothing");
