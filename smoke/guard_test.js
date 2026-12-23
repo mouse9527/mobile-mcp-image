@@ -732,11 +732,11 @@ async function probeTests() {
 	const SIGNS = "<<~#~>>[|:;|](((=)))";
 	const WORDS = new Set([...fs.readFileSync(path.join(__dirname, "guard_probe.js"), "utf8").matchAll(/[A-Za-z][\w.]*/g)].map((m) => m[0]));
 	const onlyOwnWords = (x, name) => {
-		for (const s of x && typeof x === "object" ? Object.entries(x).flat() : [x]) {
+		for (const s of Array.isArray(x) ? x : Object.entries(x).flat()) {
 			if (s && typeof s === "object") onlyOwnWords(s, name);
 			else if (typeof s === "string") {
 				assert.ok(!/[~#[\]{}|;]|\(\(|\)\)|<<|>>/.test(s), `${name}: signs in ${s}`);
-				for (const word of s.match(/[\p{L}\p{N}_][\p{L}\p{N}_.]*/gu) || []) assert.ok(WORDS.has(word) || /^\d$/.test(word), `${name}: ${word}`);
+				for (const word of s.match(/[\p{L}\p{N}_][\p{L}\p{N}_.]*/gu) || []) assert.ok(WORDS.has(word), `${name}: ${word}`);
 			}
 		}
 	};
