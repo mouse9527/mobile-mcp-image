@@ -1,0 +1,38 @@
+# realtime-agent/: tests against a fake phone (behind the real gateway.js) and a fake model. No phone, no model, no
+# secrets, and no network inside the container. Same pinned Node.js as the image build.
+name: realtime-agent
+
+on:
+  push:
+    paths:
+      - "realtime-agent/**"
+      - "gateway.js"
+      - "screen.js"
+      - ".github/workflows/realtime-agent.yml"
+  pull_request:
+    paths:
+      - "realtime-agent/**"
+      - "gateway.js"
+      - "screen.js"
+      - ".github/workflows/realtime-agent.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_IMAGE: docker.io/library/node:22.23.3-trixie-slim@sha256:154ba2f4d6fec323d28e4f4bb86bba4677f1223391a1979cf521304e03a98dfa
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: tests
+        run: |
+          docker run --rm --init --network none --read-only --tmpfs /tmp -v "$PWD:/src:ro" -w /src "$NODE_IMAGE" \
+            node --test --test-reporter spec "realtime-agent/test/*.test.js"

@@ -158,6 +158,11 @@ client of the phone MCP gets it without installing anything else. Source: `guide
 - Both off unless set; with both off tool calls are passed through unchanged. Log events: `screen_woken`,
   `screen_recover`, `screen_still_no_ui`, `screen_check_failed`.
 
+## Realtime agent (experiment, not in the image)
+
+[`realtime-agent/`](realtime-agent/README.md): a separate program that lets a realtime vision model operate the phone
+through the lease gateway, with its own code-enforced limits. Nothing in the image uses it.
+
 ## Security notes
 
 - Anyone holding the Bearer token can fully control the phone (tap, type, install / uninstall apps, open any URL scheme).
