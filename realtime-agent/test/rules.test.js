@@ -126,7 +126,8 @@ test("what the model says it is tapping also counts", () => {
 test("search results: cards, titles, tabs, options and closing a popup are allowed", () => {
 	const label = "官方正品抽纸家用实惠装整箱 29.9元 3000+人付款 先用后付 包邮";
 	const card = { ...box(20, 900, 570, 900), label };
-	assert.equal(judge([card], card).ok, true, "sales figure and marketing tag on a card");
+	assert.equal(judge([card], card, "官方正品抽纸家用").ok, true, "sales figure and marketing tag on a card");
+	assert.equal(judge([card], card, "先用后付").rule, "order_intent", "but not when the model aims at the tag");
 	const holder = box(20, 900, 570, 900), title = el("官方正品抽纸家用实惠装整箱免安装", 40, 1480, 520, 110), tag = el("先用后付", 40, 1620, 160, 40);
 	assert.equal(judge([holder, title, tag], title).ok, true);
 	assert.equal(judge([holder, title, tag], tag).rule, "order_button", "the tag itself is not tapped");
