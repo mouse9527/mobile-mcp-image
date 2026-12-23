@@ -376,26 +376,24 @@ async function main() {
 	setPhone([page()], { titleTail: ", displayId=0, id=9, focused=false, active=false" });
 	assert.strictEqual((await act(tapBuy)).outcome, "done", "fields in a title do not count, the last ones do");
 	setPhone([page()], { anr: true });
-	assert.strictEqual((await act(tapBuy)).outcome, "done", "the windows at the time of the last ANR do not count");
-	ok("window list of Android 13 to 16; not understood, even one rectangle of it: nothing sent; the list of the last ANR is ignored");
+	assert.match((await refused("the windows at the time of the last ANR are printed as well", "read_failed", tapBuy)).detail, /无响应.*重启/);
+	ok("window list of Android 13 to 16; not understood, even one rectangle of it: nothing sent");
 
 	// ---- where the dispatcher's list ends. As on a real phone: 19 windows, most of them taking no touches, then the gesture
 	// monitors of the Java part, numbered as well but not windows of the list
 	const many = Array.from({ length: 17 }, (_, i) => ({ title: `Window ${i}`, rect: FULL, touch: i % 3 ? [] : undefined, config: ["NOT_VISIBLE | NOT_FOCUSABLE", "NOT_FOCUSABLE | NOT_TOUCHABLE", "NOT_FOCUSABLE | TRUSTED_OVERLAY | SPY"][i % 3] }));
 	const bar = node("FrameLayout", [0, 0, 1200, 100], {}, [node("TextView", [0, 0, 200, 100], { text: "12:00" })]);
 	for (const [name, args] of [["tap", tapBuy], ["swipe", swipe], ["back", back]]) {
-		for (const anr of [false, true]) {
-			setPhone([bar, page()], { over: many, anr });
-			assert.strictEqual((await act(args)).outcome, "done", `${name}: 19 windows and 2 gesture monitors${anr ? ", after an ANR" : ""}`);
-		}
+		setPhone([bar, page()], { over: many });
+		assert.strictEqual((await act(args)).outcome, "done", `${name}: 19 windows and 2 gesture monitors`);
 		setPhone([bar, page()], { over: many, rewrite: [[", id=9, displayId=0, inputConfig", ", displayId=0, inputConfig"]] });
 		await refused(`${name}: one of the 19 without id`, "read_failed", args);
 		setPhone([bar, page()], { over: many, java: false });
 		await refused(`${name}: no Java part, so no end`, "read_failed", args);
 		setPhone([bar, page()], { over: many, rewrite: [["inputChannelToken=", "touchableRegion="]] });
 		await refused(`${name}: something like a window in the Java part`, "read_failed", args);
-		setPhone([bar, page()], { over: many, anr: true, rewrite: [["(last ANR:\\n  ANR:\\n  DispatchEnabled: true\\n)  FocusedDisplayId: 0\\n", "$1"]] });
-		await refused(`${name}: no whole state after the ANR heading`, "read_failed", args);
+		setPhone([bar, page()], { over: many, anr: true });
+		await refused(`${name}: a real state of the last ANR`, "read_failed", args);
 		// headings in a title, in front of the page and behind it; also after a first line that looks like a complete row
 		const row = ", id=1, displayId=0, inputConfig=NOT_VISIBLE, alpha=1, frame=[0,0][9,9], globalScale=1, applicationInfo.name=, applicationInfo.token=<null>, touchableRegion=<empty>, ownerPid=1, ownerUid=1, x";
 		for (const heading of ["Input Manager Service (Java) State:", "  Input Manager Service", "Input Dispatcher State at time of last ANR:", "Input Dispatcher State:"]) {
@@ -406,11 +404,18 @@ async function main() {
 				}
 			}
 		}
-		// a whole forged ANR state: the page, which is behind it, is then not in the list any more
-		setPhone([page()], { over: [{ ...low, title: `x${row}\nInput Dispatcher State at time of last ANR:\n  ANR:\n  FocusedDisplayId: 0\n    7: name=y` }] });
-		await refused(`${name}: forged ANR state in front of the page`, "screen_changing", args);
+		// a whole forged ANR state. Behind the page it cuts off the windows further back, while the focused one is still listed
+		const state = "  DispatchEnabled: true\n  FocusedDisplayId: 0\n  FocusedWindows:\n    displayId=0, name='x'\n  Display: 0\n    Windows:";
+		const forged = { ...low, title: `x${row}\n  RecentQueue: <empty>\n\nInput Dispatcher State at time of last ANR:\n  ANR:\n    Time: 2026-01-01 00:00:00\n${state}\n    0: name=y` };
+		const last = { title: "cut off", rect: FULL };
+		for (const [where, more] of [["in front of the page", { over: [forged] }], ["behind the page", { behind: [forged, last] }], ["behind the page, and a real one", { behind: [forged, last], anr: true }]]) {
+			setPhone([page()], more);
+			await refused(`${name}: forged ANR state ${where}`, "read_failed", args);
+		}
+		setPhone([page()], { behind: [{ ...low, title: "honest" }, last] });
+		assert.strictEqual((await act(args)).outcome, "done", `${name}: the same windows without it`);
 	}
-	ok("where the dispatcher's list ends: gesture monitors of the Java part and the last ANR do not count; not clear, or a heading in a title: nothing sent");
+	ok("where the dispatcher's list ends: gesture monitors of the Java part do not count; a state of the last ANR, real or forged, or any other heading in a title: nothing sent");
 
 	// ---- swipe, back, type
 	setPhone([page()]);
@@ -740,6 +745,8 @@ async function probeTests() {
 	assert.deepStrictEqual([d.ok, d.page, d.formats.denied, d.formats.accessibility.entries, d.formats.accessibility.header], [true, null, true, 0, false]);
 	d = await changed([], { java: false });
 	assert.deepStrictEqual([d.reason, d.formats.input.parts, d.formats.input.recognised], ["windows_format", { ok: false, headings: ["now"] }, 2]);
+	d = await changed([], { anr: true });
+	assert.deepStrictEqual([d.reason, d.formats.input.understood, d.formats.input.parts], ["windows_format", false, { ok: false, headings: ["now", "last ANR", "Java"] }]);
 	ok("guard_probe.js: window lists not understood (missing, extra, renamed, moved field, other value, heading, line ends; one list or both): says where, reads no content");
 
 	// ---- the activity of the focused window: only what is certainly not from a title

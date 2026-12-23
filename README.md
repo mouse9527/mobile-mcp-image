@@ -234,6 +234,7 @@ mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
 | Windows that only watch touches (`SPY`, e.g. the system's gesture navigation) can take a gesture over | A swipe starting at the edge of the screen may become a system gesture |
 | Which window it is whose content could not be read | Refused (`window_unread`) as long as Android lists any such window, also one far from the target |
 | Landscape: the window list is in portrait coordinates | Refused (`window_unread`) |
+| An app stopped responding (ANR) since the phone was started: Android then prints the windows of that moment as well, and where the current list ends is not certain | Every action is refused until the phone is restarted |
 | A phone whose `dumpsys input` or `dumpsys accessibility` looks different, in a single line, or mobilecli falling back to `uiautomator dump` (one window) | Reading fails; nothing is sent |
 
 To check this on a real phone without deploying anything or touching the screen: `smoke/guard_probe.js` (one reading, prints
