@@ -193,7 +193,7 @@ class Phone {
 
 	// ---- acting: one change per request, and none without a reading judged directly before it (lib/agent.js)
 	tap(p) { return this.change("mobile_click_on_screen_at_coordinates", { x: p.x, y: p.y }); }
-	key(button) { return this.change("mobile_press_button", { button }); }
+	press(button) { return this.change("mobile_press_button", { button }); }
 	swipe(s) { return this.change("mobile_swipe_on_screen", s); }
 	type(text) { return this.change("mobile_type_keys", { text }); }
 

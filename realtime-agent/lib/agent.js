@@ -186,7 +186,7 @@ class Agent {
 			await this.type(action.text, field, obs.app.activity);
 			did = `输入「${action.text}」`;
 		} else {
-			await phone.key("BACK");
+			await phone.press("BACK");
 			did = "按了返回";
 			this.tapped = "";
 			if (!this.inSheet) this.origin = "";
@@ -201,7 +201,7 @@ class Agent {
 	async type(text, field, activity) {
 		for (let n = 0; field.raw; n++) {
 			if (n >= 40) this.refuse("unknown_target", "输入框里的旧文字删不完");
-			await this.phone.key("BACKSPACE");
+			await this.phone.press("BACKSPACE");
 			const obs = await this.readPage();
 			const r = rules.judgeType(obs);
 			if (!r.ok) this.refuse(r.rule, r.detail);
