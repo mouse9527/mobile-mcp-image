@@ -11,12 +11,15 @@
 // Prints counts, positions and flags only. Nothing an app can choose is printed, however harmless it looks: no texts, window
 // titles, resource ids or class names. "listed" = how many windows Android lists, "trees" = those whose
 // content was read, "touch" = the windows that take touches, front to back; "page" = the tree of the focused window (null:
-// phone_act would refuse everything, "why" says why). "taps" = what phone_act would answer for the middle of every clickable
-// element of the page; "texts" = the same for every text, with the element that takes the tap named as receiver.
+// phone_act would refuse everything, "why" says why). "taps" = the answers for the middle of every clickable element of the page,
+// "texts" = the same for every text, with the element that takes the tap named as receiver. Each by four rules for elements that
+// overlap: "now" = what phone_act does; for comparison "before" = any counts, "only_at_the_point" = like now, but only what is at
+// the point itself, "only_clickable" = only what says it is clickable. "bottom" = the same for the lowest tenth of the page, and
+// each clickable element there. "in_the_way" = what made "now" refuse, with what its branch holds.
 // On failure: {ok: false, step, reason}, both from fixed lists. Never an error text: it may hold screen content or addresses.
 // reason windows_format (Android's window lists are not understood; the screen's content is then not read at all), or a page
 // that is not recognised: also "formats", which says what is different, see there.
-/* global cliPath, snapshot, checkTap, chain, centre, count, readWindows, touchWindows, dispatcherState, stateHeadings, fullName, BOX, READ_WINDOW, INPUT_WINDOW */
+/* global cliPath, snapshot, checkTap, chain, centre, HOLDS, count, readWindows, touchWindows, dispatcherState, stateHeadings, fullName, BOX, READ_WINDOW, INPUT_WINDOW */
 (async () => {
 	const fs = require("node:fs"), net = require("node:net"), path = require("node:path"), crypto = require("node:crypto");
 	const REASONS = new Set(["unknown_build", "not_running", "not_exactly_one", "other_version", "focus_failed", "tree_failed", "tree_empty", "windows_format"]);
@@ -242,21 +245,24 @@
 		const own = els.filter((e) => e.window === root.window);
 		return { window: root.window, rect: root.rect, elements: own.length, clickable: own.filter((e) => e.clickable).length, focused: own.filter((e) => e.focused).length };
 	});
-	const inWay = new Map();
-	const verdicts = (list) => {
-		const n = {};
-		for (const e of list) {
-			const { no } = checkTap(s, e, centre(e), chain(els, e).find((c) => c.clickable) && {});
-			n[no ? no[0] : "ok"] = (n[no ? no[0] : "ok"] || 0) + 1;
-			if (no && no[0] === "overlap") for (const o of no[2]) inWay.set(o, (inWay.get(o) || 0) + 1);
-		}
-		return n;
-	};
+	// what counts as lying over an element. "now" is guard.js; the others are for comparison and only here
+	const RULES = { now: undefined, before: () => true, only_at_the_point: (_, e) => HOLDS.some((k) => e[k]), only_clickable: (_, e) => !!e.clickable };
+	const judge = (e, rule) => checkTap(s, e, centre(e), chain(els, e).find((c) => c.clickable) && {}, RULES[rule]).no;
+	const verdicts = (list, rule) => tally(list.map((e) => (judge(e, rule) || ["ok"])[0]));
+	const compared = (list) => Object.fromEntries(Object.keys(RULES).map((rule) => [rule, verdicts(list, rule)]));
+	// what is in an element's own branch, by kind
+	const holds = (top) => tally(els.filter((e) => chain(els, e).includes(top)).flatMap((e) => HOLDS.filter((k) => e[k])));
 	const touch = s.windows.map((w) => ({ rect: w.rect, touch: w.touch, focused: w.focused, same_app: w.same_app }));
 	const shown = els.filter((e) => e.window === s.page && e.visible !== false && e.rect[2] > 0 && e.rect[3] > 0);
-	const taps = verdicts(shown.filter((e) => e.clickable));
-	const texts = verdicts(shown.filter((e) => e.text));
-	const top = [...inWay].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([e, times]) => ({ times, rect: e.rect, clickable: !!e.clickable, visible: e.visible !== false }));
-	console.log(JSON.stringify({ ok: true, app_page: !!s.app.package, stable: s.stable, read_ms: s.read_ms, focus_ms: s.focus_ms, page: s.page, why: s.why, listed: s.listed.length, trees, touch, taps, texts, in_the_way: top,
+	const buttons = shown.filter((e) => e.clickable), texts = shown.filter((e) => e.text);
+	const inWay = new Map();
+	for (const no of [...buttons, ...texts].map((e) => judge(e, "now"))) if (no && no[0] === "overlap") for (const o of no[2]) inWay.set(o, (inWay.get(o) || 0) + 1);
+	const top = [...inWay].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([e, times]) => ({ times, rect: e.rect, clickable: !!e.clickable, visible: e.visible !== false, holds: holds(e) }));
+	// the lowest tenth of the page, where shops have their purchase bar: every clickable element there by its position
+	const [, y, , h] = s.page === null ? [0, 0, 0, 0] : els.find((e) => e.window === s.page).rect, from = y + Math.round(0.9 * h);
+	const low = (list) => list.filter((e) => centre(e)[1] >= from);
+	const bottom = { from, taps: compared(low(buttons)), texts: compared(low(texts)),
+		each: low(buttons).slice(0, 30).map((e) => ({ rect: e.rect, ...Object.fromEntries(Object.keys(RULES).map((rule) => [rule, (judge(e, rule) || ["ok"])[0]])) })) };
+	console.log(JSON.stringify({ ok: true, app_page: !!s.app.package, stable: s.stable, read_ms: s.read_ms, focus_ms: s.focus_ms, page: s.page, why: s.why, listed: s.listed.length, trees, touch, taps: compared(buttons), texts: compared(texts), bottom, in_the_way: top,
 		...(s.app.package && s.stable && s.page !== null ? {} : { formats: formats(lists) }) }, null, 1));
 })();

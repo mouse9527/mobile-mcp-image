@@ -20,7 +20,7 @@
 //   - parent / child is real nesting. An ancestor of the target is its container, never something lying over it
 //   - siblings are sorted by POSITION, not by what is in front (ViewGroup.ChildListForAccessibility), and mobilecli does not
 //     pass on the drawing order. So an element of the same window that covers the point without being related to the target
-//     may be over or under it: that is not known, and nothing is tapped
+//     may be over or under it: that is not known, and nothing is tapped, unless its whole branch is empty (mayCover)
 //   - NOT known: which view inside the window handles the touch. "clickable" is what the app says about a view; a container may
 //     intercept touches, a view may react without saying so. README lists what follows from that
 "use strict";
@@ -164,7 +164,8 @@ async function dump(device, via) {
 }
 
 // depth first; i = position in this list, valid for this reading only (not mobile-mcp's @ref). Flags are listed when they differ
-// from the usual: clickable / focused / ... only when true, enabled / visible only when false
+// from the usual: clickable / focused / ... only when true, enabled / visible only when false, unknown when it cannot be told
+// what the element is: a flag or text is missing, or it is a web view, whose page may be there without being in the tree
 function flatten(roots) {
 	const els = [];
 	const walk = (n, parent, window) => {
@@ -173,6 +174,7 @@ function flatten(roots) {
 		for (const [k, v] of [["text", n.text], ["label", n["content-desc"]], ["hint", n.hint], ["id", n["resource-id"]], ["pane", n["pane-title"]]]) if (v) e[k] = v;
 		for (const k of ["clickable", "editable", "focused", "selected", "checked"]) if (n[k]) e[k] = true;
 		for (const k of ["enabled", "visible"]) if (n[k] === false) e[k] = false;
+		if (["clickable", "editable"].some((k) => typeof n[k] !== "boolean") || ["class", "text", "content-desc", "hint", "pane-title"].some((k) => typeof n[k] !== "string") || !n.rect || /webview/i.test(n.class)) e.unknown = true;
 		els.push(e);
 		for (const c of n.children || []) walk(c, e.i, window);
 	};
@@ -238,23 +240,34 @@ function findTarget({ page, elements: els }, sel) {
 	return { target: inner };
 }
 
+// Apps stack layers as large as the page that hold nothing (places for popups and animations); they let touches through.
+// e covers the point and is not related to the target. It does not count only if its whole branch, from where that parts from the
+// target's, is empty: nothing in it is clickable or takes text, has a text, description, hint or pane title, or is unknown,
+// wherever in the branch it is. What such a layer may still be: a picture that takes taps without saying so (README)
+const HOLDS = ["clickable", "editable", "text", "label", "hint", "pane", "unknown"];
+function mayCover(els, e, target) {
+	const held = chain(els, target), top = chain(els, e).filter((c) => !held.includes(c)).pop();
+	for (let i = top.i; i === top.i || (i < els.length && els[i].parent !== null && els[i].parent >= top.i); i++) if (HOLDS.some((k) => els[i][k])) return true;
+	return false;
+}
+
 // may anything else be lying over this point of the target (an element of the focused window)?
-function checkCovered({ windows, elements: els }, target, point) {
+function checkCovered({ windows, elements: els }, target, point, counts = mayCover) {
 	if (!covers(target, point)) return ["point_outside_target", "要操作的点不在目标元素里", [target]];
 	const taker = windows.find((w) => w.touch.some((rect) => covers({ rect }, point)));
 	if (!taker) return ["covered_by_window", "系统的触摸窗口清单里，这个位置没有窗口接收触摸"];
 	if (!taker.focused) return ["covered_by_window", `这个位置的触摸会交给别的窗口（弹窗、浮层、通知或键盘）：${taker.name}`];
 	// also those marked invisible: a fully transparent view still takes touches
-	const beside = els.filter((e) => covers(e, point) && e.window === target.window && !related(els, e, target));
-	if (beside.length) return ["overlap", "这个位置还有和目标没有包含关系的元素，底层不提供谁在上面，无法确认谁接收点击", beside];
+	const beside = els.filter((e) => covers(e, point) && e.window === target.window && !related(els, e, target) && counts(els, e, target));
+	if (beside.length) return ["overlap", "这个位置还有和目标没有包含关系的元素，而且不是空层；底层不提供谁在上面，无法确认谁接收点击", beside];
 	return null;
 }
 
 // Android offers a touch to the innermost view first and then to its containers; the first clickable one takes it, unless a
 // container intercepts it, which the tree does not show
-function checkTap(snap, target, point, expected) {
+function checkTap(snap, target, point, expected, counts) {
 	const els = snap.elements;
-	const covered = checkCovered(snap, target, point);
+	const covered = checkCovered(snap, target, point, counts);
 	if (covered) return { no: covered };
 	const inside = els.filter((e) => e !== target && e.clickable && covers(e, point) && chain(els, e).includes(target));
 	if (inside.length) return { no: ["other_receiver", "这个位置上接收点击的是目标里面的另一个元素", inside] };
@@ -401,7 +414,7 @@ const TOOLS = [
 	{ name: "phone_screen", description: "给程序用的界面结构（JSON），平时看界面仍用 mobile_list_elements_on_screen。screen.app = 有焦点的窗口；screen.stable = false 表示读的过程中窗口换了；" +
 		"screen.page = 有焦点的窗口在 elements 里的 window 号，null = 对不上，原因在 page_why；screen.windows = 系统里接收触摸的窗口，从前到后（name、rect、touch 可触摸区域、focused、same_app），内容读不到的窗口也在里面；" +
 		"screen.elements 每项：i 序号（只在这一次有效，不是 @ref）、parent 包含它的元素、window 所在窗口（0 = 最上面，键盘也算一个窗口）、type、text、label、hint、id、rect [x,y,宽,高]，" +
-		"clickable / editable / focused / selected / checked 只在为真时出现，enabled / visible 只在为假时出现。同一窗口里没有包含关系又重叠的元素，不提供谁在上面。",
+		"clickable / editable / focused / selected / checked 只在为真时出现，enabled / visible 只在为假时出现；unknown = 缺信息或是网页，判断不了它是什么。同一窗口里没有包含关系又重叠的元素，不提供谁在上面。",
 		inputSchema: { type: "object", properties: { device: DEVICE }, required: ["device"] }, annotations: { readOnlyHint: true } },
 	{ name: "phone_act", description: "给程序用：重新读一次界面，核对通过才操作；对不上就不操作，返回原因和当时的界面。outcome：done 已操作；refused 没有操作；unknown 已发出但没有确认，先重新读界面，不要直接重试。" +
 		"字段都是完全相等才算对上。",

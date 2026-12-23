@@ -220,16 +220,49 @@ async function main() {
 
 	// ---- something else takes the tap, or might
 	const layer = (props, children) => node("FrameLayout", [0, 2000, 1200, 670], props, children);
-	for (const [name, props] of [["plain", {}], ["clickable", { clickable: true }], ["with an id", { "resource-id": `${APP}:id/sheet` }], ["fully transparent", { visible: false, clickable: true }],
-		["scrolling", { class: "androidx.recyclerview.widget.RecyclerView", "resource-id": `${APP}:id/list` }]]) {
-		for (const first of [false, true]) { // the list order says nothing about what is in front
-			const p = page();
-			p.children.splice(first ? 0 : p.children.length, 0, layer(props));
-			setPhone([p]);
-			r = await refused(`${name} layer without text, ${first ? "before" : "after"}`, "overlap", tapBuy);
-			assert.deepStrictEqual(r.screen.elements[r.about[0]].rect, [0, 2000, 1200, 670]);
+	const LIST = "androidx.recyclerview.widget.RecyclerView";
+	const withLayers = (first, ...layers) => { const p = page(); p.children.splice(first ? 0 : p.children.length, 0, ...layers); return [p]; };
+	const box = (children, props, rect = [0, 0, 1200, 2670]) => node("FrameLayout", rect, props, children);
+	const swipeList = { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 };
+	const goBack = { action: "key", key: "BACK" };
+	// empty layers do not count, whatever their number, size, nesting, class or id; the list order says nothing about what is in front
+	const EMPTY = { "one": [box()], "with an id": [box(null, { "resource-id": `${APP}:id/pop_layer` })], "a list": [box(null, { class: LIST })], "not visible": [box(null, { visible: false })],
+		"over the button only": [layer({})], "ten": Array.from({ length: 10 }, () => box()), "nested": [box([box([box([box(null)]), box(null)])]), box([layer({})])], "a picture without description": [box([node("ImageView", [0, 0, 1200, 2670])])] };
+	for (const [name, layers] of Object.entries(EMPTY)) {
+		for (const first of [false, true]) {
+			for (const args of [tapBuy, swipeList, goBack]) {
+				setPhone(withLayers(first, ...layers));
+				assert.strictEqual((await act(args)).outcome, "done", `${args.action}, empty layers: ${name}`);
+				assert.strictEqual(acted().length, 1);
+			}
 		}
 	}
+	// anything in the branch counts, at the point or away from it, however deep; so does what cannot be told
+	const THINGS = { "text": { text: "x" }, "description": { "content-desc": "x" }, "hint": { hint: "x" }, "pane title": { "pane-title": "x" }, "clickable": { clickable: true }, "clickable, invisible": { clickable: true, visible: false },
+		"editable": { editable: true }, "web view": { class: "com.uc.webview.export.WebView" }, "no clickable flag": { clickable: undefined }, "no editable flag": { editable: undefined }, "no text field": { text: undefined },
+		"no description field": { "content-desc": undefined }, "no hint field": { hint: undefined }, "no pane title field": { "pane-title": undefined }, "no class": { class: undefined }, "no position": { rect: undefined } };
+	for (const [name, props] of Object.entries(THINGS)) {
+		const at = node("View", [780, 2440, 50, 50], props), away = node("View", [10, 1000, 50, 50], props);
+		for (const [where, layers] of [["itself", [layer(props)]], ["inside, at the point", [layer({}, [at])]], ["inside, away from it", [layer({}, [away])]], ["four deep", [layer({}, [box([box([box([away])])])])]],
+			["next to an empty one in the same branch", [layer({}, [box(), box([away])])]], ["with empty layers around", [box(), layer({}, [away]), box()]]]) {
+			if (where === "itself" && name === "no position") continue; // then it covers nothing
+			for (const first of [false, true]) {
+				setPhone(withLayers(first, ...layers));
+				r = await refused(`${name}, ${where}`, "overlap", tapBuy);
+				assert.ok(r.about.length >= 1 && r.about.every((i) => r.screen.elements[i].text !== BUY.text));
+			}
+		}
+		for (const args of [swipeList, goBack]) { // over what tells the page
+			setPhone(withLayers(false, box([away])));
+			await refused(`${args.action}: layer over the page with ${name}`, "page_covered", args);
+		}
+	}
+	setPhone(withLayers(false, box(), layer({}, [node("TextView", [600, 2400, 400, 120], { text: "确认" })])));
+	r = await refused("an empty layer and a floating one with text", "overlap", tapBuy);
+	assert.ok(r.about.every((i) => r.screen.elements[i].rect[1] >= 2000), "only the one with text is named");
+	setPhone(withLayers(false, node("FrameLayout", [0, 1000, 1200, 400], {}, [node("TextView", [0, 1000, 100, 50], { text: "x" })])));
+	assert.strictEqual((await act(tapBuy)).outcome, "done", "a branch with text that does not cover the point is not an overlap");
+	ok("empty layers of the same window do not count (tap, swipe, back); a text, description, hint, clickable, editable or unknown element anywhere in the branch does");
 	setPhone([node("FrameLayout", [0, 1800, 1200, 870], {}), page()]);
 	r = await refused("dialog window over it", "covered_by_window", tapBuy);
 	assert.match(r.detail, /f000 Window 0/);
@@ -245,7 +278,7 @@ async function main() {
 	await refused("nothing clickable", "no_receiver", { action: "tap", target: TITLE });
 	setPhone([root([buy({ enabled: false })])]);
 	await refused("disabled", "receiver_disabled", tapBuy);
-	ok("layer over the target (same window: any unrelated element; other window; keyboard), button inside it, nothing clickable: nothing sent");
+	ok("layer over the target (other window; keyboard), button inside it, nothing clickable: nothing sent");
 
 	// ---- windows whose content cannot be read are in no tree, but take touches all the same
 	const swipe = { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 };
@@ -421,8 +454,8 @@ async function main() {
 	setPhone([page()]);
 	r = await act({ action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500, distance: 700 });
 	assert.deepStrictEqual([r.outcome, acted()], ["done", [`cli io swipe up 600,1500 700 --device ${DEV}`]]);
-	setPhone([page(node("ImageView", [400, 1300, 400, 400]))]);
-	await refused("swipe under a small picture", "overlap", { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 });
+	setPhone([page(node("ImageView", [400, 1300, 400, 400], { "content-desc": "x" }))]);
+	await refused("swipe under a small picture with a description", "overlap", { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 });
 	setPhone([page()]);
 	assert.deepStrictEqual([(await act({ action: "key", key: "BACK" })).outcome, acted()], ["done", [`cli io button BACK --device ${DEV}`]]);
 	const FIELD = { id: `${APP}:id/search`, text: "旧词" };
@@ -642,7 +675,7 @@ async function probeTests() {
 	};
 
 	// what an app can name itself may look like an identifier, or like one of Android's, and still be somebody's name or order
-	const named = page(node("FrameLayout", [0, 2380, 1200, 200], { class: "android.widget.Buyername", "resource-id": `${APP}:id/addr_8899` }));
+	const named = page(node("FrameLayout", [0, 2380, 1200, 200], { class: "android.widget.Buyername", "resource-id": `${APP}:id/addr_8899`, "content-desc": "order_8899" }));
 	named.class = "androidx.Buyername";
 	setPhone([named],
 		{ over: [{ title: "order_8899", rect: [0, 100, 1200, 100] }, { title: SECRET, rect: [0, 0, 9, 9] }] });
@@ -650,11 +683,27 @@ async function probeTests() {
 	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.listed, found.trees, found.touch], [0, true, true, true, 0, 1,
 		[{ window: 0, rect: FULL_SCREEN, elements: 9, clickable: 3, focused: 0 }], [
 		{ rect: [0, 100, 1200, 100], touch: [[0, 100, 1200, 100]] }, { rect: [0, 0, 9, 9], touch: [[0, 0, 9, 9]] }, { rect: FULL_SCREEN, touch: [FULL_SCREEN], focused: true, same_app: true }]]);
-	assert.deepStrictEqual([found.taps, found.texts], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
-	assert.deepStrictEqual(found.in_the_way, [{ times: 2, rect: [0, 2380, 1200, 200], clickable: false, visible: true }]);
+	assert.deepStrictEqual([found.taps.now, found.texts.now], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
+	assert.deepStrictEqual(found.in_the_way, [{ times: 2, rect: [0, 2380, 1200, 200], clickable: false, visible: true, holds: { label: 1 } }]);
 	assert.deepStrictEqual(asked, ["device.version", "device.dump.ui"]);
 	assert.deepStrictEqual(state().calls, Array(2).fill(`-s ${DEV} shell dumpsys window displays; dumpsys accessibility; dumpsys input`), "one reading, nothing else");
 	ok("guard_probe.js: one reading through the servers that are there; adb and mobilecli are not run; no texts printed");
+
+	// how many would be let through by each rule, and the purchase bar at the bottom
+	const LAYER = (children, props) => node("FrameLayout", FULL_SCREEN, props, children);
+	const counted = async (...layers) => { setPhone([page(...layers)]); const f = await probe(); return [f.taps, f.bottom.taps, f.bottom.each, f.in_the_way.map((x) => x.holds)]; };
+	const RECT = [600, 2400, 400, 120], [three, one] = [{ ok: 3 }, { ok: 1 }];
+	const all = (now, before, point, clickable) => ({ now, before, only_at_the_point: point, only_clickable: clickable });
+	assert.deepStrictEqual(await counted(), [all(three, three, three, three), all(one, one, one, one), [{ rect: RECT, ...all("ok", "ok", "ok", "ok") }], []]);
+	assert.deepStrictEqual(await counted(LAYER(), LAYER()), [all(three, { overlap: 3 }, three, three), all(one, { overlap: 1 }, one, one), [{ rect: RECT, ...all("ok", "overlap", "ok", "ok") }], []]);
+	const farText = node("TextView", [0, 1000, 100, 50], { text: SECRET });
+	assert.deepStrictEqual((await counted(LAYER([farText]))).slice(0, 3), [all({ overlap: 3 }, { overlap: 3 }, three, three), all({ overlap: 1 }, { overlap: 1 }, one, one), [{ rect: RECT, ...all("overlap", "overlap", "ok", "ok") }]]);
+	const image = node("ImageView", RECT, { "content-desc": SECRET });
+	assert.deepStrictEqual(await counted(image), [all({ ok: 2, overlap: 1 }, { ok: 2, overlap: 1 }, { ok: 2, overlap: 1 }, three), all({ overlap: 1 }, { overlap: 1 }, { overlap: 1 }, one),
+		[{ rect: RECT, ...all("overlap", "overlap", "overlap", "ok") }], [{ label: 1 }]]);
+	// the layer is a clickable element itself, with the list of the page under its middle
+	assert.deepStrictEqual((await counted(LAYER(null, { clickable: true })))[0], all({ overlap: 4 }, { overlap: 4 }, { overlap: 3, ok: 1 }, { overlap: 3, ok: 1 }));
+	ok("guard_probe.js: counts what is let through by the rule in use, the one before and two looser ones, also for the bottom of the page");
 
 	const nothing = path.join(dir, "nothing");
 	fs.mkdirSync(nothing);

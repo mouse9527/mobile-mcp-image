@@ -182,6 +182,7 @@ although they are missing in `elements`. Not numbered like `elements`.
 | `window` | 0 = the topmost window that could be read. The soft keyboard counts as a window |
 | `clickable`, `editable`, `focused`, `selected`, `checked` | listed only when true |
 | `enabled`, `visible` | listed only when false |
+| `unknown` | listed only when true: a flag or text is missing, or it is a web view, whose page may not be in the tree |
 | `type`, `text`, `label`, `hint`, `id`, `pane`, `rect` | class, text, content description, hint, full resource id, pane title, `[x, y, width, height]` |
 
 **`phone_act(device, action, expect, …)`** reads the screen again, checks, acts and reads once more, all in one call:
@@ -208,7 +209,9 @@ although they are missing in `elements`. Not numbered like `elements`.
 - That point must belong to the focused window: the first window of `windows` whose `touch` contains it. This also finds popups
   and floating layers whose content cannot be read. Nothing in other windows can be tapped (keys, popups without focus).
 - Any element of the same window at that point that neither contains the target nor is contained in it is a refusal,
-  **whether it is over or under it**: Android does not tell (below).
+  **whether it is over or under it**: Android does not tell (below). The exception are empty layers, which apps stack over the
+  whole page: the element does not count if nothing in its whole branch, at the point or elsewhere, is clickable or editable, has a
+  text, description, hint or pane title, or is `unknown`.
 - A tap goes to the first clickable element from the target outwards. If that is not the target itself, it must be named in
   `receiver`. A clickable element inside the target at that point is a refusal.
 - `type`, `ENTER`, `BACKSPACE`: the target must be editable and the only thing with the input focus.
@@ -227,8 +230,10 @@ mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
 | Not known, or not covered | What can happen |
 |---|---|
 | Whether a container intercepts the touch, or a view reacts without saying it is clickable. `clickable` is what the app declares | The tap does something else than the element says, although every check passed and the screen stood still |
-| Which of two overlapping elements of one window is in front (Android sorts them by position, mobilecli does not pass on `getDrawingOrder()`) | Refused although the target may be on top, e.g. on a panel drawn in the page's own window |
-| A layer that the app leaves out of its accessibility tree, or draws itself, in the page's own window | Not seen. The tap goes to that layer |
+| Which of two overlapping elements of one window is in front (Android sorts them by position, mobilecli does not pass on `getDrawingOrder()`) | Refused although the target may be on top, e.g. on a panel drawn in the page's own window, unless what overlaps is empty (above) |
+| **A picture over the target that takes taps, but is neither marked clickable nor has a description.** It looks like an empty layer | **The tap goes to that picture**, whatever it does, also a purchase button made that way. The caller sees it only afterwards. Accepted, because with every overlap refused hardly anything can be tapped |
+| An empty list or other view that takes touches without doing anything with them, over the target | The tap is lost; `outcome` is `done` all the same |
+| A layer that the app leaves out of its accessibility tree, draws itself, or whose node could not be read, in the page's own window | Not seen. The tap goes to that layer |
 | What changes between reading and the tap arriving (`check_ms` plus part of `act_ms`; not measured on a phone). Windows are looked at last, elements before them | A layer or moved content in the same window is missed; a window appearing after the last look too |
 | What a swipe passes over after its start, and what `BACK` does in the app | Only the start point and the page are checked |
 | Windows that only watch touches (`SPY`, e.g. the system's gesture navigation) can take a gesture over | A swipe starting at the edge of the screen may become a system gesture |
