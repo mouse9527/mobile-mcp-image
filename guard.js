@@ -85,7 +85,8 @@ const unknownFormat = (what) => fail("windows_format", `读不出系统的窗口
 const READ_WINDOW = /^A11yWindow\[AccessibilityWindowInfo\[title=.*, displayId=(-?\d+), id=(-?\d+), taskId=-?\d+, type=\S+, layer=-?\d+, region=.*, bounds=.*, focused=(true|false), active=(?:true|false), /gm;
 function readWindows(out) {
 	const lines = [...out.matchAll(READ_WINDOW)];
-	if (!lines.length || lines.length !== count(out, /A11yWindow\[/g)) throw unknownFormat("dumpsys accessibility");
+	// none at all is not an error here: it never matches the trees, and an empty screen has its own error (see dump)
+	if (lines.length !== count(out, /A11yWindow\[/g)) throw unknownFormat("dumpsys accessibility");
 	return lines.filter((m) => m[1] === "0").map((m) => ({ id: m[2], focused: m[3] === "true" }));
 }
 
