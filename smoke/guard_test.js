@@ -665,8 +665,8 @@ async function probeTests() {
 	assert.deepStrictEqual([input, others], [{ understood: false, state_header: true, display: { ok: true, after_the_word: ["other: : 9"] },
 		keys: { ok: true, heading: true, after_the_word: ["other: :"], entries: [{ ok: true, before_name: "other: a=9,", quoted: true, ends_with_quote: true }] },
 		display_heading: { ok: true, after_the_word: ["other: : 9"] }, windows_heading: 1, numbered: 1, with_region: 1, recognised: 0, numbered_ok: false, with_region_ok: false }, []]);
-	assert.deepStrictEqual(extra, { lines: 1, section: "Windows", numbered: true, touchableRegion: 1, stops_at: "inputConfig", why: "extra", between: ["?"], missing: [], bad_values: [],
-		order: ["id", "displayId", "?", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo.name", "applicationInfo.token", "touchableRegion", "ownerPid", "ownerUid", "dispatchingTimeout", "token", "touchOcclusionMode"],
+	assert.deepStrictEqual(extra, { lines: 1, section: "Windows", numbered: true, touchableRegion: 1, stops_at: "inputConfig", why: "extra", between: ["?=other: a"], missing: [], bad_values: [],
+		order: ["id", "displayId", "?=other: a", "inputConfig", "alpha", "frame", "globalScale", "applicationInfo.name", "applicationInfo.token", "touchableRegion", "ownerPid", "ownerUid", "dispatchingTimeout", "token", "touchOcclusionMode"],
 		values: { id: "int", displayId: "int", inputConfig: "hex", alpha: "decimal", frame: "box", "applicationInfo.name": "component", "applicationInfo.token": "hex", touchableRegion: "box", ownerPid: "int", ownerUid: "int" }, following: [] });
 
 	d = await changed([[", taskId=4, type=(\\S+), layer", ", type=$1, taskId=4, layer"], ["touchableRegion=(\\S+), ownerPid", "touchableRegion=SkRegion($1), ownerPid"]], { over: [{ title: "a", rect: [0, 0, 9, 9] }] });
@@ -675,6 +675,9 @@ async function probeTests() {
 	assert.deepStrictEqual(b.map((x) => [x.lines, x.stops_at, x.why, x.missing, x.bad_values, x.values.touchableRegion]), [
 		[1, "touchableRegion", "value", [], ["touchableRegion"], "other: a([9,9]*)"], [1, "touchableRegion", "value", [], ["touchableRegion"], "other: a([9,9]*)"]]);
 	console.log(`(example) ${JSON.stringify(d)}`);
+
+	d = await changed([["touchableRegion=", "vendorSecret="]]); // a field renamed
+	assert.deepStrictEqual([d.reason, d.formats.input.unknown[0].missing, d.formats.input.unknown[0].order.slice(8, 10)], ["windows_format", ["touchableRegion"], ["?=box", "ownerPid"]]);
 
 	d = await changed([["FocusedDisplayId: ", "FocusedDisplayId = "]]);
 	assert.deepStrictEqual([d.reason, d.formats.input.display], ["windows_format", { ok: false, after_the_word: ["other: = 9"] }]);

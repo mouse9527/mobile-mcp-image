@@ -240,7 +240,7 @@ To check this on a real phone without deploying anything or touching the screen:
 counts and positions, nothing an app can name itself). It runs neither `adb` nor `mobilecli`, because these start or replace their
 servers when missing or outdated; it only talks to servers that are already up, and stops with a fixed `step` / `reason` otherwise.
 If Android's window lists are not understood (`windows_format`), it adds `formats`: which list and field, whether that is
-missing, moved, preceded by others (`?` = not a known name) or written differently, and whether the phone tells which activity
+missing, moved, preceded by others (`?` = not a known name, only the shape of its value is given) or written differently, and whether the phone tells which activity
 the focused window belongs to. The screen's content is then not read.
 
 Logs: one `guard` event per call with outcome, reason and timings, never texts, ids or positions.

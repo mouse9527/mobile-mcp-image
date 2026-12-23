@@ -79,10 +79,14 @@
 	const valueOf = (line, f) => line.slice(f.at + f.key.length + 1).match(/^.*?(?=, [\w.]+=|\r?$)/)[0];
 	const kindOf = (line, f) => (PRIVATE.has(f.key) ? (COMPONENT.test(valueOf(line, f)) ? "component" : valueOf(line, f) ? "other" : "empty") : shape(valueOf(line, f)));
 
+	const fieldsOf = (line) => [...line.matchAll(/(?:^|[ ,[])([\w.]+)=/g)].map((m) => ({ key: m[1], at: m.index + m[0].length - m[1].length - 1 }));
+	// a field under a name that is not known: its shape, in case it is a known one renamed
+	const listed = (line, fields) => fields.slice(0, 40).map((f) => (FIELDS_KNOWN.has(f.key) ? f.key : `?=${shape(valueOf(line, f))}`));
+
 	function lineReport(line, rx) {
 		const parts = rx.source.split(", ").slice(0, -1); // the expressions are "field=value" pieces joined by ", "
 		const names = parts.map((p) => p.match(/([A-Za-z.\\]+)=/)[1].replace("\\", ""));
-		const all = [...line.matchAll(/(?:^|[ ,[])([\w.]+)=/g)].map((m) => ({ key: m[1], at: m.index + m[0].length - m[1].length - 1 }));
+		const all = fieldsOf(line);
 		const last = new Map(all.map((f) => [f.key, f])); // the title comes first, so what counts is the last one
 		const pos = (n) => (last.has(n) ? last.get(n).at : -1);
 		let k = parts.length, end = 0;
@@ -94,12 +98,11 @@
 		k = Math.max(k, 1); // callers see to it that the line starts as it should
 		const field = names[k], at = pos(field), from = Math.min(...names.slice(1).map(pos).filter((n) => n >= 0));
 		const loose = k === 1 || /\.\*\??\)?$/.test(parts[k - 1]) || /^\.\*/.test(parts[k]); // anything may stand before this one
-		const listed = (list) => list.map((f) => (FIELDS_KNOWN.has(f.key) ? f.key : "?"));
-		const between = loose || at <= end ? [] : listed(all.filter((f) => f.at >= end && f.at < at));
+		const between = loose || at <= end ? [] : listed(line, all.filter((f) => f.at >= end && f.at < at));
 		const why = at < 0 ? "missing" : at < pos(names[k - 1]) || (between.length && between.every((n) => names.includes(n))) ? "order" : between.length ? "extra" : "value";
 		return { stops_at: field, why, ...(between.length ? { between } : {}), missing: names.slice(1).filter((n) => pos(n) < 0),
 			bad_values: names.slice(1).filter((n, i) => pos(n) >= 0 && !new RegExp(`^${parts[i + 1].replace(/^\.\*\?/, "")}(?=, |$)`).test(line.slice(pos(n)))),
-			order: listed(all.filter((f) => f.at >= from && (last.get(f.key) === f || !FIELDS_KNOWN.has(f.key)))).slice(0, 40),
+			order: listed(line, all.filter((f) => f.at >= from && (last.get(f.key) === f || !FIELDS_KNOWN.has(f.key)))),
 			values: Object.fromEntries(names.slice(1).filter((n) => pos(n) >= 0).map((n) => [n, kindOf(line, last.get(n))])) };
 	}
 	// the same report for several lines is printed once
@@ -112,7 +115,7 @@
 	// known fields in the lines right after an unfinished one: a line break in a title, or an entry spread over several lines
 	const following = (lines, i, entry) => {
 		const keys = [];
-		for (let j = i + 1; j < Math.min(i + 6, lines.length) && !entry.test(lines[j]); j++) for (const m of lines[j].matchAll(/(?:^|[ ,[])([\w.]+)=/g)) if (FIELDS_KNOWN.has(m[1])) keys.push(m[1]);
+		for (let j = i + 1; j < Math.min(i + 6, lines.length) && !entry.test(lines[j]); j++) keys.push(...fieldsOf(lines[j]).map((f) => f.key).filter((n) => FIELDS_KNOWN.has(n)));
 		return keys.slice(0, 20);
 	};
 
@@ -161,7 +164,7 @@
 			if (known && numbered && regions === 1) return;
 			const at = line.search(/(^|[ ,])name=/);
 			reports.push({ section, numbered, touchableRegion: regions, ...(!numbered && /^[^\p{L}]*name=/u.test(line) ? { before_name: shape(line.slice(0, line.indexOf("name="))) } : {}),
-				...(numbered || at >= 0 ? lineReport(numbered ? line : `0: ${line.slice(line.indexOf("name=", at))}`, INPUT_WINDOW) : { order: [...line.matchAll(/(?:^|[ ,[])([\w.]+)=/g)].map((m) => (FIELDS_KNOWN.has(m[1]) ? m[1] : "?")).slice(0, 40) }),
+				...(numbered || at >= 0 ? lineReport(numbered ? line : `0: ${line.slice(line.indexOf("name=", at))}`, INPUT_WINDOW) : { order: listed(line, fieldsOf(line)) }),
 				following: following(lines, i, NUMBERED) });
 		});
 		const headed = text.split("\n"), keys = keyLines(text);
