@@ -170,4 +170,34 @@ docker logs "$NAME-wake" 2>&1 | grep '"event":"listening"' | grep -qE '"guide":[
 echo "ok: defaults: lease_hold up to 120 s, phone_guide with the guide from the image"
 docker rm -f "$NAME-wake" >/dev/null; rm -rf "$WDIR"
 
+# screen structure and checked actions (PHONE_GUARD): everything with a fake phone, then in the image with the real mobile-mcp
+node "$(dirname "$0")/smoke/guard_test.js" || fail "phone_screen / phone_act"
+GPORT=$((PORT + 4)); GDIR=$(mktemp -d); chmod 777 "$GDIR"
+guard_run() { # guard_run <tool> <arguments json> [docker args]: one call through gateway and mobile-mcp; prints tool count + reply
+  local tool="$1" args="$2"; shift 2
+  echo '{"wake":"Awake","focus":"com.shop.app/.MainActivity","calls":[],"roots":[{"class":"android.widget.FrameLayout","rect":{"x":0,"y":0,"width":1200,"height":2670},"children":[{"class":"android.widget.Button","text":"Search","clickable":true,"enabled":true,"visible":true,"rect":{"x":100,"y":200,"width":300,"height":100}}]}]}' > "$GDIR/phone.json"
+  chmod 666 "$GDIR/phone.json"
+  docker rm -f "$NAME-guard" >/dev/null 2>&1 || true
+  docker run -d --name "$NAME-guard" -p "127.0.0.1:${GPORT}:8931" -e MOBILEMCP_AUTH=smoke -e PHONE_LEASE=1 -e PHONE_GUARD=1 \
+    -e WAKE_ADB=/smoke/fake_adb.js -e FAKE_PHONE_STATE=/state/phone.json "$@" \
+    -v "$(cd "$(dirname "$0")" && pwd)/smoke:/smoke:ro" -v "$GDIR:/state" "$IMG" >/dev/null
+  for _ in $(seq 1 60); do docker logs "$NAME-guard" 2>&1 | grep "streamable http server listening" >/dev/null && break; sleep 1; done
+  local h=(-s -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Authorization: Bearer smoke' -H 'x-phone-holder: smoke')
+  curl "${h[@]}" "http://127.0.0.1:${GPORT}/mcp" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | sed -n 's/^data: //p' \
+    | python3 -c 'import json,sys; print("tools", len(json.load(sys.stdin)["result"]["tools"]))'
+  curl "${h[@]}" "http://127.0.0.1:${GPORT}/mcp" -d "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["content"][0]["text"])'
+}
+trap 'cleanup; docker rm -f "$NAME-noauth" "$NAME-open" "$NAME-lease" "$NAME-wake" "$NAME-guard" >/dev/null 2>&1 || true' EXIT
+out=$(guard_run phone_act '{"device":"phone.lan:5555","action":"tap","target":{"text":"Search"},"expect":{"app":"com.shop.app","activity":"com.shop.app.MainActivity"}}' -e MOBILECLI_PATH=/smoke/fake_mobilecli.js)
+echo "$out" | grep -q '^tools 39$' || fail "guard: expected 33 + 4 + 2 tools: $out"
+echo "$out" | grep -q '"outcome":"done"' || fail "guard: tap not done: $out"
+grep -q '"cli io tap 250,250 --device phone.lan:5555"' "$GDIR/phone.json" || fail "guard: the tap did not reach mobilecli through mobile-mcp"
+echo "ok: PHONE_GUARD: phone_act taps through the real mobile-mcp"
+# the real mobilecli of the image: found, understands the options, and says that there is no such phone
+out=$(guard_run phone_screen '{"device":"phone.lan:5555"}')
+echo "$out" | grep -q '"reason":"read_failed","detail":"mobilecli 读界面失败：.*phone.lan:5555' || fail "guard: real mobilecli: $out"
+echo "ok: PHONE_GUARD: phone_screen runs the mobilecli of the image"
+docker rm -f "$NAME-guard" >/dev/null; rm -rf "$GDIR"
+
 echo "SMOKE PASS"

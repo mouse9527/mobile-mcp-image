@@ -24,6 +24,9 @@
 // it with phone_guide() within that time; never blocks. Numbers in the guide are {{placeholders}} filled from the lease
 // settings below, so they are written in one place only.
 //
+// Screen structure and checked actions (PHONE_GUARD=1, off by default): phone_screen / phone_act, see guard.js. They take the
+// phone like every other phone tool.
+//
 // Logs (stderr, JSON lines): time, event, holder hash, via, tool, wait ms. Never arguments, results or raw ids.
 "use strict";
 const http = require("node:http");
@@ -31,6 +34,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const screen = require("./screen.js");
+const guard = require("./guard.js");
 
 const env = (k, d) => Number(process.env[k] || d);
 const LISTEN = env("LEASE_PORT", 8931);
@@ -262,6 +266,7 @@ function forward(req, body, res, { rewrite, dropHeaders = [], onHeaders } = {}) 
 function patchTools(data, ctype) {
 	const patch = (msg) => {
 		if (msg.result && Array.isArray(msg.result.tools)) {
+			if (guard.ON) msg.result.tools.push(...structuredClone(guard.TOOLS));
 			for (const t of TOKENS ? msg.result.tools : []) {
 				t.inputSchema = t.inputSchema || { type: "object", properties: {} };
 				t.inputSchema.properties = { ...(t.inputSchema.properties || {}), lease: LEASE_PARAM };
@@ -279,6 +284,12 @@ function patchTools(data, ctype) {
 async function onToolCall(req, res, msg) {
 	const tool = msg.params && msg.params.name;
 	const args = { ...((msg.params && msg.params.arguments) || {}) };
+	const guarded = guard.ON && guard.NAMES.has(tool);
+	// mobile-mcp checks the token of what is forwarded to it; these two read the screen here
+	if (guarded && process.env.MOBILEMCP_AUTH && req.headers.authorization !== `Bearer ${process.env.MOBILEMCP_AUTH}`) {
+		res.writeHead(401, { "Content-Type": "application/json" });
+		return res.end(JSON.stringify({ error: "Unauthorized" }));
+	}
 	const who = resolveHolder(req, args);
 	// a stale / made-up token only matters when nothing else identifies the caller
 	const badToken = TOKENS && who.via === "anon" && typeof args.lease === "string" && args.lease !== "";
@@ -363,9 +374,14 @@ async function onToolCall(req, res, msg) {
 	}
 	const waited = now() - t0;
 	holder.inflight++;
+	const lease = holder;
 	try {
 		const appendix = needsGuide(who) ? GUIDE_APPENDIX : null;
-		if (await callPhone(req, res, msg, tool, args, (event, extra) => log(event, who, extra), appendix)) {
+		const logCall = (event, extra) => log(event, who, extra);
+		const run = () => (guarded ? callGuarded(req, res, msg, tool, args, logCall, appendix, () => holder === lease)
+			: callPhone(req, res, msg, tool, args, logCall, appendix));
+		// a parallel call of the same holder must not act between a check and its action
+		if (await (guard.ON && !screen.NO_SCREEN.has(tool) ? oneByOne(run) : run())) {
 			guideSeen.set(who.id, now());
 			log("guide_appended", who, { tool });
 		}
@@ -444,6 +460,31 @@ async function callPhone(req, res, msg, tool, args, log, appendix) {
 	return appended;
 }
 
+let turn = Promise.resolve();
+const oneByOne = (fn) => {
+	const p = turn.then(fn);
+	turn = p.catch(() => {});
+	return p;
+};
+
+// phone_screen / phone_act (guard.js): screen on first, then read / check / act. Same return value as callPhone
+async function callGuarded(req, res, msg, tool, args, log, appendix, held) {
+	const awake = await screen.ensureAwake(tool, log);
+	if (!awake.ok) { sendJson(res, toolResult(msg.id, screen.WAKE_FAILED(awake.detail), true)); return false; }
+	const { result, isError } = await guard.run(tool, args, { log,
+		send: async (name, callArgs) => {
+			const r = await upstream(req, JSON.stringify({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name, arguments: callArgs } }));
+			const out = unwrap(r.data);
+			return { ok: !!(out && out.result && !out.result.isError), text: resultText(out) || r.data };
+		},
+		stopped: () => (!held() ? ["lease_lost", "核对期间手机的占用已经结束"]
+			: res.destroyed || req.socket.destroyed ? ["caller_gone", "核对期间调用方断开了"] : null) });
+	const reply = toolResult(msg.id, JSON.stringify(result), isError);
+	if (appendix) reply.result.content.push({ type: "text", text: appendix });
+	sendJson(res, reply);
+	return !!appendix;
+}
+
 http.createServer((req, res) => {
 	let body = "";
 	req.on("data", (c) => (body += c));
@@ -467,4 +508,5 @@ http.createServer((req, res) => {
 }).listen(LISTEN, process.env.LEASE_HOST || "0.0.0.0", () =>
 	log("listening", null, { port: LISTEN, upstream: UPSTREAM.href, idle_s: IDLE / 1000, wait_s: WAIT / 1000,
 		first_idle_s: FIRST_IDLE / 1000, hold_max_s: HOLD_MAX / 1000, tokens: TOKENS,
-		guide: GUIDE ? GUIDE.size : "missing", guide_ttl_s: GUIDE_TTL / 1000 }));
+		guide: GUIDE ? GUIDE.size : "missing", guide_ttl_s: GUIDE_TTL / 1000,
+		...(guard.ON ? { guard: true } : {}) }));

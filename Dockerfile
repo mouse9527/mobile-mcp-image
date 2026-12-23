@@ -30,7 +30,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund --update-notifier=false \
  && test -x "node_modules/@mobilenext/mobilecli-linux-$(dpkg --print-architecture)/mobilecli-linux-$(dpkg --print-architecture)" \
  && ls node_modules/@mobilenext
-COPY entrypoint.js gateway.js screen.js ./
+COPY entrypoint.js gateway.js screen.js guard.js ./
 # usage guide served by the lease gateway (phone_guide); GUIDE_DIR can point elsewhere
 COPY guide ./guide
 

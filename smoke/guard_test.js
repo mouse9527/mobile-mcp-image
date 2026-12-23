@@ -1,0 +1,358 @@
+// phone_screen / phone_act (guard.js, PHONE_GUARD=1) through the real gateway.js, with a fake phone: stand-ins for adb and
+// mobilecli (fake_adb.js, fake_mobilecli.js) and, in this file, for mobile-mcp. No phone and no image needed.
+"use strict";
+const assert = require("node:assert");
+const { execFile, spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-test-"));
+const STATE = path.join(dir, "phone.json");
+const CLI = path.join(__dirname, "fake_mobilecli.js");
+const ENV = { ...process.env, FAKE_PHONE_STATE: STATE, WAKE_ADB: path.join(__dirname, "fake_adb.js"), MOBILECLI_PATH: CLI,
+	WAKE_SETTLE_MS: "1", WAKE_CONFIRM_MS: "1", LEASE_HOST: "127.0.0.1", LEASE_WAIT_S: "0.3", LEASE_IDLE_S: "2", LEASE_SESSION_FIRST_IDLE_S: "2" };
+const UP = 18942, ON = 18943, OFF = 18944, AUTH = 18945;
+const DEV = "phone.lan:5555", APP = "com.shop.app", PAGE = "com.shop.app.MainActivity", FOCUS = `${APP}/${PAGE}`;
+const SECRET = "一段界面文字";
+const kids = [];
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ---- the fake mobile-mcp: real tool names, actions go to the fake mobilecli like the real one's do
+const UP_TOOLS = ["mobile_list_available_devices", "mobile_list_elements_on_screen", "mobile_click_on_screen_at_coordinates", "mobile_swipe_on_screen",
+	"mobile_type_keys", "mobile_press_button"].map((name) => ({ name, description: `up ${name}`, inputSchema: { type: "object", properties: { device: { type: "string" } } } }));
+const LIST = "One element per line: @ref Type text= label=\n@e1 TextView text=\"x\" at=0,0 size=10x10";
+const upstream = http.createServer((req, res) => {
+	let body = "";
+	req.on("data", (c) => (body += c));
+	req.on("end", () => {
+		const { id, method, params } = JSON.parse(body);
+		const reply = (result) => { res.writeHead(200, { "Content-Type": "text/event-stream" }); res.end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`); };
+		const say = (text, isError) => reply({ content: [{ type: "text", text }], ...(isError ? { isError } : {}) });
+		if (method === "tools/list") return reply({ tools: UP_TOOLS });
+		const a = params.arguments;
+		const io = { mobile_click_on_screen_at_coordinates: ["tap", `${a.x},${a.y}`], mobile_swipe_on_screen: ["swipe", a.direction, `${a.x},${a.y}`, `${a.distance}`],
+			mobile_type_keys: ["text", a.text], mobile_press_button: ["button", a.button] }[params.name];
+		if (io) return execFile(process.execPath, [CLI, "io", ...io, "--device", a.device], { env: ENV }, (e) => say(e ? "Error: device went away" : "ok", !!e));
+		if (params.name === "mobile_list_elements_on_screen") return say(LIST);
+		if (params.name === "mobile_list_available_devices") return say("devices");
+		return say(`Tool ${params.name} not found`, true);
+	});
+});
+
+// ---- the client
+async function post(port, method, params, { holder = "me", headers = {}, signal } = {}) {
+	const r = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", signal, body: JSON.stringify({ jsonrpc: "2.0", id: 7, method, params }), headers: {
+		"content-type": "application/json", accept: "application/json, text/event-stream", ...(holder ? { "x-phone-holder": holder } : {}), ...headers } });
+	const raw = await r.text();
+	const m = raw.match(/^data: (.*)$/m);
+	return { status: r.status, raw, msg: JSON.parse(m ? m[1] : raw) };
+}
+const call = (name, args, o = {}) => post(o.port || ON, "tools/call", { name, arguments: args }, o);
+const json = (r) => ({ ...JSON.parse(r.msg.result.content[0].text), isError: !!r.msg.result.isError });
+const state = () => JSON.parse(fs.readFileSync(STATE, "utf8"));
+const acted = () => state().calls.filter((c) => c.startsWith("cli io "));
+const setPhone = (roots, more = {}) => fs.writeFileSync(STATE, JSON.stringify({ wake: "Awake", focus: FOCUS, roots, calls: [], ...more }));
+const EXPECT = { app: APP, activity: PAGE };
+const act = async (args, o) => json(await call("phone_act", { device: DEV, expect: EXPECT, ...args }, o));
+
+// ---- the fake screen, in the shape mobilecli prints (every flag present, children null when there are none)
+const node = (cls, rect, props = {}, children = null) => ({ class: `android.widget.${cls}`, text: "", hint: "", "content-desc": "", "resource-id": "", focused: false,
+	enabled: true, checked: false, checkable: false, clickable: false, selected: false, visible: true, range: null, editable: false, "pane-title": "",
+	rect: { x: rect[0], y: rect[1], width: rect[2], height: rect[3] }, ...props, children });
+const TITLE = { text: "无线耳机 第三代", id: `${APP}:id/title` };
+const title = () => node("TextView", [40, 700, 500, 60], { text: TITLE.text, "resource-id": TITLE.id });
+const card = (children) => node("FrameLayout", [20, 300, 560, 600], { clickable: true }, children || [node("ImageView", [20, 300, 560, 380]), title()]);
+const buy = (props) => node("Button", [600, 2400, 400, 120], { text: "加入购物车", clickable: true, ...props });
+const field = (props) => node("EditText", [100, 120, 700, 90], { text: "旧词", "resource-id": `${APP}:id/search`, clickable: true, editable: true, focused: true, ...props });
+const page = (...extra) => node("FrameLayout", [0, 0, 1200, 2670], {}, [field({ focused: false }), node("RecyclerView", [0, 250, 1200, 2100], {}, [card()]), buy(), ...extra]);
+const CARD = { type: "android.widget.FrameLayout", rect: [20, 300, 560, 600] };
+const BUY = { text: "加入购物车" };
+
+async function refused(name, reason, args, o) {
+	const r = await act(args, o);
+	assert.strictEqual(r.outcome, "refused", `${name}: ${JSON.stringify(r).slice(0, 300)}`);
+	assert.strictEqual(r.reason, reason, `${name}: ${r.reason} ${r.detail}`);
+	assert.ok(r.isError && r.detail, `${name}: an MCP error with a detail`);
+	assert.deepStrictEqual(acted(), [], `${name}: nothing sent to the phone`);
+	return r;
+}
+const ok = (s) => console.log("ok: " + s);
+
+function gateway(port, env) {
+	const p = spawn(process.execPath, [path.join(__dirname, "..", "gateway.js")], { env: { ...ENV, LEASE_PORT: String(port), LEASE_UPSTREAM: `http://127.0.0.1:${UP}/mcp`, ...env },
+		stdio: ["ignore", "ignore", "pipe"] });
+	const g = { log: "" };
+	p.stderr.on("data", (c) => (g.log += c));
+	kids.push(p);
+	return g;
+}
+
+async function main() {
+	await new Promise((r) => upstream.listen(UP, "127.0.0.1", r));
+	setPhone([page()]);
+	const on = gateway(ON, { PHONE_GUARD: "1", PHONE_WAKE: "1" });
+	const off = gateway(OFF, {});
+	const auth = gateway(AUTH, { PHONE_GUARD: "1", MOBILEMCP_AUTH: "right" });
+	for (let i = 0; [on, off, auth].some((g) => !g.log.includes('"listening"')); i++) { assert.ok(i < 100, `gateways did not start: ${on.log}${off.log}${auth.log}`); await sleep(50); }
+
+	// ---- switched off: as before
+	const listOff = (await post(OFF, "tools/list", {})).msg.result.tools;
+	assert.deepStrictEqual(listOff.slice(0, UP_TOOLS.length), UP_TOOLS, "off: mobile-mcp's tools untouched");
+	assert.deepStrictEqual(listOff.slice(UP_TOOLS.length).map((t) => t.name), ["phone_guide", "lease_status", "lease_hold", "lease_release"], "off: no new tool");
+	await call("phone_guide", {}, { port: OFF }); // so that no guide is appended to what follows
+	const elementsOff = await call("mobile_list_elements_on_screen", { device: DEV }, { port: OFF });
+	assert.strictEqual(elementsOff.raw, `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 7, result: { content: [{ type: "text", text: LIST }] } })}\n\n`, "off: reply passed through byte for byte");
+	assert.match((await call("phone_act", { device: DEV }, { port: OFF })).msg.result.content[0].text, /^Tool phone_act not found/, "off: phone_act does not exist");
+	assert.ok(!state().calls.length, "off: the gateway reads nothing");
+	ok("PHONE_GUARD unset: tool list and replies as before, no new tool");
+
+	// ---- switched on: two more tools, the others the same
+	const listOn = (await post(ON, "tools/list", {})).msg.result.tools;
+	assert.deepStrictEqual(listOn.filter((t) => !["phone_screen", "phone_act"].includes(t.name)), listOff, "on: the other tools are the same");
+	assert.strictEqual(listOn.length, listOff.length + 2, "on: two more");
+
+	// ---- the usage guide still comes with the first call, after the JSON
+	const first = await call("phone_screen", { device: DEV });
+	assert.strictEqual(first.msg.result.content.length, 2, "guide appended to the first call");
+	assert.match(first.msg.result.content[1].text, /手机使用说明/);
+	assert.strictEqual((await call("phone_screen", { device: DEV })).msg.result.content.length, 1, "guide only once");
+	assert.strictEqual((await call("mobile_list_elements_on_screen", { device: DEV })).raw, elementsOff.raw, "on: an existing tool answers the same");
+	ok("PHONE_GUARD=1: two more tools, existing ones unchanged, usage guide still appended once");
+
+	// ---- structure
+	const keyboard = node("FrameLayout", [0, 1700, 1200, 970], {}, [node("Button", [0, 1800, 100, 100], { text: "q", clickable: true })]);
+	setPhone([keyboard, page(node("View", [0, 0, 1200, 2670], { visible: false, enabled: false }))]);
+	const s = json(await call("phone_screen", { device: DEV }));
+	assert.strictEqual(s.outcome, "done");
+	assert.deepStrictEqual(s.screen.app, { package: APP, activity: PAGE, window: `Window{1a2b3c u0 ${FOCUS}}` });
+	assert.strictEqual(s.screen.stable, true);
+	const els = s.screen.elements;
+	assert.deepStrictEqual(els.map((e) => e.i), els.map((_, i) => i), "i = position");
+	const t = els.find((e) => e.text === TITLE.text);
+	assert.deepStrictEqual(t, { i: t.i, parent: t.parent, window: 1, type: "android.widget.TextView", rect: [40, 700, 500, 60], text: TITLE.text, id: TITLE.id }, "a text: id, position, no clickable");
+	const c = els[t.parent];
+	assert.deepStrictEqual([c.type, c.clickable, c.text], ["android.widget.FrameLayout", true, undefined], "its container: clickable, without text");
+	assert.strictEqual(els[c.parent].type, "android.widget.RecyclerView");
+	assert.strictEqual(els[els[c.parent].parent].parent, null, "the window's root has no parent");
+	assert.deepStrictEqual([els[0].window, els[1].text, els[1].window], [0, "q", 0], "the keyboard is the window on top");
+	assert.deepStrictEqual([els.at(-1).visible, els.at(-1).enabled], [false, false]);
+	assert.ok(state().calls.includes(`cli dump ui --format raw --full --device ${DEV}`));
+	assert.ok(Number.isInteger(s.timing.read_ms) && Number.isInteger(s.timing.total_ms));
+	ok("phone_screen: clickable, container, window order, texts, ids, positions, states");
+
+	// ---- tap: only when everything is as expected
+	setPhone([page()], { afterAct: { focus: `${APP}/.CartActivity`, roots: [node("TextView", [0, 0, 100, 100], { text: "购物车" })] } });
+	let r = await act({ action: "tap", target: BUY });
+	assert.strictEqual(r.outcome, "done", JSON.stringify(r).slice(0, 300));
+	assert.ok(!r.isError);
+	assert.deepStrictEqual(acted(), [`cli io tap 800,2460 --device ${DEV}`], "one tap, in the middle of the target");
+	assert.deepStrictEqual([r.target.text, r.receiver.text, r.point], ["加入购物车", "加入购物车", [800, 2460]]);
+	assert.deepStrictEqual([r.screen.app.activity, r.screen.elements[0].text], [`${APP}.CartActivity`, "购物车"], "the screen after the tap comes with it");
+	for (const k of ["read_ms", "check_ms", "act_ms", "read_after_ms", "total_ms"]) assert.ok(Number.isInteger(r.timing[k]), k);
+	assert.strictEqual(state().calls.filter((x) => x.startsWith("cli dump")).length, 2, "two readings per tap");
+	setPhone([page()]);
+	r = await act({ action: "tap", target: BUY, x: 610, y: 2410, read_after: false });
+	assert.deepStrictEqual([r.outcome, r.screen, acted()], ["done", undefined, [`cli io tap 610,2410 --device ${DEV}`]], "own point, no reading afterwards");
+	assert.strictEqual(state().calls.filter((x) => x.startsWith("cli dump")).length, 1);
+	ok("tap: checked, sent once, screen afterwards and timings returned");
+
+	// a text inside a clickable card: the card takes the tap, and the caller has to say so
+	setPhone([page()]);
+	r = await refused("card not named", "receiver_mismatch", { action: "tap", target: TITLE });
+	assert.deepStrictEqual(r.screen.elements[r.about[0]].rect, CARD.rect, "says which element takes the tap");
+	await refused("another card named", "receiver_mismatch", { action: "tap", target: TITLE, receiver: { ...CARD, rect: [20, 300, 560, 601] } });
+	r = await act({ action: "tap", target: TITLE, receiver: CARD });
+	assert.deepStrictEqual([r.outcome, r.receiver.rect, acted().length], ["done", CARD.rect, 1]);
+	ok("tap on a text in a clickable card: only with the card named as receiver");
+
+	// ---- app or page changed
+	const tapBuy = { action: "tap", target: BUY };
+	for (const [name, reason, more] of [
+		["another app", "app_changed", { focus: "com.other.app/com.other.app.Main" }],
+		["another page", "page_changed", { focus: `${APP}/.PayActivity` }],
+		["notification shade", "focus_not_app", { focus: "NotificationShade" }],
+		["popup window", "focus_not_app", { focus: "PopupWindow:5c7" }],
+		["not responding dialog", "focus_not_app", { focus: `Application Not Responding: ${APP}` }],
+		["page changed while reading", "screen_changing", { afterDump: { focus: `${APP}/.PayActivity` } }],
+		["app changed while reading", "screen_changing", { afterDump: { focus: "com.other.app/com.other.app.Main" } }],
+		["no window with focus", "focus_not_app", { focus: "" }],
+	]) {
+		setPhone([page()], more);
+		r = await refused(name, reason, tapBuy);
+		assert.ok(r.screen.elements.length > 0, `${name}: the screen comes with the refusal`);
+		if (name.includes("changed while")) continue;
+		for (const other of [{ action: "swipe", direction: "up", x: 600, y: 1500 }, { action: "key", key: "BACK" }]) {
+			setPhone([page()], more);
+			await refused(`${name}, ${other.action}`, reason, other);
+		}
+		setPhone([page(field())], more);
+		await refused(`${name}, type`, reason, { action: "type", target: { id: `${APP}:id/search`, rect: [100, 120, 700, 90] }, text: "新词" });
+	}
+	setPhone([page()]);
+	await refused("page element missing", "page_changed", { ...tapBuy, expect: { ...EXPECT, elements: [TITLE, { text: "已选：黑色" }] } });
+	setPhone([page()], { focus: `${APP}/.MainActivity` });
+	assert.strictEqual((await act({ ...tapBuy, expect: { app: APP, activity: ".MainActivity", elements: [TITLE] } })).outcome, "done", "short and full activity names are the same page");
+	ok("app, page, page element or focused window not as expected, also while reading: nothing sent (tap, swipe, back, type)");
+
+	// ---- target changed
+	setPhone([page()]);
+	await refused("text changed", "target_not_found", { action: "tap", target: { text: "立即购买" } });
+	await refused("moved", "target_not_found", { action: "tap", target: { ...BUY, rect: [600, 2390, 400, 120] } });
+	await refused("other id", "target_not_found", { action: "tap", target: { ...BUY, id: "x" } });
+	await refused("point outside", "point_outside_target", { ...tapBuy, x: 10, y: 10 });
+	setPhone([page(node("Button", [100, 2400, 400, 120], { text: "加入购物车", clickable: true }))]);
+	assert.strictEqual((await refused("two of them", "target_ambiguous", tapBuy)).about.length, 2);
+	setPhone([page(buy({ visible: false }))].map((p) => { p.children.splice(2, 1); return p; }));
+	await refused("invisible", "target_not_visible", tapBuy);
+	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [node("FrameLayout", [600, 2400, 400, 120], { text: "加入购物车", clickable: true }, [node("TextView", [650, 2420, 300, 80], { text: "加入购物车" })])])]);
+	r = await act({ ...tapBuy, receiver: { text: "加入购物车", type: "android.widget.FrameLayout" } });
+	assert.deepStrictEqual([r.outcome, r.target.type], ["done", "android.widget.TextView"], "a wrapper repeating its child's text is one target");
+	ok("target text, id or position changed, several or invisible: nothing sent");
+
+	// ---- something else takes the tap, or might
+	const layer = (props, children) => node("FrameLayout", [0, 2000, 1200, 670], props, children);
+	for (const [name, props] of [["plain", {}], ["clickable", { clickable: true }], ["with an id", { "resource-id": `${APP}:id/sheet` }], ["fully transparent", { visible: false, clickable: true }],
+		["scrolling", { class: "androidx.recyclerview.widget.RecyclerView", "resource-id": `${APP}:id/list` }]]) {
+		for (const first of [false, true]) { // the list order says nothing about what is in front
+			const p = page();
+			p.children.splice(first ? 0 : p.children.length, 0, layer(props));
+			setPhone([p]);
+			r = await refused(`${name} layer without text, ${first ? "before" : "after"}`, "overlap", tapBuy);
+			assert.deepStrictEqual(r.screen.elements[r.about[0]].rect, [0, 2000, 1200, 670]);
+		}
+	}
+	setPhone([node("FrameLayout", [0, 1800, 1200, 870], {}), page()]);
+	r = await refused("dialog window over it", "covered_by_window", tapBuy);
+	assert.strictEqual(r.screen.elements[r.about[0]].window, 0);
+	setPhone([page(), node("FrameLayout", [0, 0, 1200, 2670], {}, [node("TextView", [0, 2300, 1200, 300], { text: "后面的窗口" })])]);
+	assert.strictEqual((await act(tapBuy)).outcome, "done", "a window behind does not matter");
+	setPhone([page()]);
+	r = await act({ action: "tap", target: TITLE, receiver: CARD });
+	assert.strictEqual(r.outcome, "done", "containers without text around the target are not layers over it");
+	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [card([title(), node("ImageButton", [250, 560, 100, 90], { clickable: true })])])]);
+	r = await refused("a button inside the card", "other_receiver", { action: "tap", target: CARD });
+	assert.strictEqual(r.screen.elements[r.about[0]].type, "android.widget.ImageButton");
+	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [title()])]);
+	await refused("nothing clickable", "no_receiver", { action: "tap", target: TITLE });
+	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [buy({ enabled: false })])]);
+	await refused("disabled", "receiver_disabled", tapBuy);
+	ok("layer over the target (same window: any unrelated element; other window; keyboard), button inside it, nothing clickable: nothing sent");
+
+	// ---- swipe, back, type
+	setPhone([page()]);
+	r = await act({ action: "swipe", direction: "up", x: 600, y: 1500, distance: 700 });
+	assert.deepStrictEqual([r.outcome, acted()], ["done", [`cli io swipe up 600,1500 700 --device ${DEV}`]]);
+	const LISTVIEW = { type: "android.widget.RecyclerView", rect: [0, 250, 1200, 2100] };
+	setPhone([page()]);
+	assert.strictEqual((await act({ action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500, distance: 700 })).outcome, "done");
+	setPhone([page(node("ImageView", [400, 1300, 400, 400]))]);
+	await refused("swipe under a small picture", "overlap", { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 });
+	setPhone([page()]);
+	assert.deepStrictEqual([(await act({ action: "key", key: "BACK" })).outcome, acted()], ["done", [`cli io button BACK --device ${DEV}`]]);
+	const FIELD = { id: `${APP}:id/search`, text: "旧词" };
+	const inputPage = (props, ...extra) => node("FrameLayout", [0, 0, 1200, 2670], {}, [field(props), ...extra]);
+	setPhone([keyboard, inputPage()]);
+	r = await act({ action: "type", target: FIELD, text: "新词" });
+	assert.deepStrictEqual([r.outcome, acted()], ["done", [`cli io text 新词 --device ${DEV}`]]);
+	for (const [k, args] of [["type", { action: "type", text: "新词" }], ["enter", { action: "key", key: "ENTER" }], ["backspace", { action: "key", key: "BACKSPACE" }]]) {
+		setPhone([inputPage({ focused: false })]);
+		await refused(`${k}: no focus`, "focus_lost", { ...args, target: FIELD });
+		setPhone([inputPage({ focused: false }, node("EditText", [100, 900, 700, 90], { focused: true, editable: true }))]);
+		await refused(`${k}: focus moved`, "focus_lost", { ...args, target: FIELD });
+		setPhone([node("FrameLayout", [0, 900, 1200, 500], {}, [node("EditText", [100, 1000, 700, 90], { focused: true, editable: true })]), inputPage()]);
+		await refused(`${k}: another window has a focused field`, "focus_elsewhere", { ...args, target: FIELD });
+		setPhone([inputPage({ text: "别的字" })]);
+		await refused(`${k}: content changed`, "target_not_found", { ...args, target: FIELD });
+		setPhone([inputPage({ editable: false })]);
+		await refused(`${k}: not an input`, "not_editable", { ...args, target: FIELD });
+		setPhone([inputPage()]);
+		assert.strictEqual((await act({ ...args, target: FIELD })).outcome, "done", k);
+	}
+	ok("swipe and back check app and page, type / ENTER / BACKSPACE also the input focus");
+
+	// ---- the lease
+	setPhone([page()]);
+	assert.match((await call("phone_act", { device: DEV, expect: EXPECT, ...tapBuy }, { holder: "other" })).msg.result.content[0].text, /手机正在被另一个任务使用/);
+	assert.match((await call("phone_screen", { device: DEV }, { holder: "other" })).msg.result.content[0].text, /手机正在被另一个任务使用/);
+	assert.deepStrictEqual(state().calls, [], "busy: not even read");
+	setPhone([page()], { dumpMs: 600 });
+	let slow = act(tapBuy);
+	await sleep(400);
+	assert.match((await call("lease_release", {})).msg.result.content[0].text, /已释放/);
+	r = await slow;
+	assert.deepStrictEqual([r.outcome, r.reason, acted()], ["refused", "lease_lost", []], "released while checking: not sent");
+	setPhone([page()], { dumpMs: 600 });
+	const stop = new AbortController();
+	slow = act(tapBuy, { signal: stop.signal }).catch(() => "aborted");
+	await sleep(400);
+	stop.abort();
+	assert.strictEqual(await slow, "aborted");
+	await sleep(1200);
+	assert.deepStrictEqual(acted(), [], "caller gone while checking: not sent");
+	assert.ok(on.log.includes('"reason":"caller_gone"'));
+	// a parallel call of the same holder waits until the check and its action are over
+	setPhone([page()], { dumpMs: 300 });
+	const both = await Promise.all([act({ ...tapBuy, read_after: false }), sleep(150).then(() => call("mobile_press_button", { device: DEV, button: "HOME" }))]);
+	assert.strictEqual(both[0].outcome, "done");
+	assert.deepStrictEqual(acted().map((x) => x.split(" ")[2]), ["tap", "button"], "in turn");
+	ok("needs the phone like every other tool; released, or caller gone, while checking: nothing sent; one at a time");
+
+	// ---- screen off: woken first
+	setPhone([page()], { wake: "Dozing" });
+	assert.strictEqual((await act(tapBuy)).outcome, "done");
+	const seq = state().calls;
+	assert.ok(seq.findIndex((x) => x.endsWith("KEYCODE_WAKEUP")) >= 0 && seq.findIndex((x) => x.endsWith("KEYCODE_WAKEUP")) < seq.findIndex((x) => x.startsWith("cli dump")), "woken before reading");
+	ok("PHONE_WAKE works for the new tools");
+
+	// ---- reading or acting fails
+	setPhone([page()], { xml: true });
+	await refused("only one window readable", "read_failed", tapBuy);
+	setPhone([]);
+	await refused("empty tree", "read_failed", tapBuy);
+	setPhone([page()], { actFails: true });
+	r = await act(tapBuy);
+	assert.deepStrictEqual([r.outcome, r.reason, r.isError, acted().length], ["unknown", "action_error", true, 1], "an action that was sent and failed is not called refused, and not repeated");
+	assert.ok(r.screen.elements.length);
+	setPhone([page()], { afterAct: { xml: true } });
+	r = await act(tapBuy);
+	assert.deepStrictEqual([r.outcome, r.screen, !!r.screen_error], ["done", null, true], "done stays done when the screen cannot be read afterwards");
+	ok("screen not readable: nothing sent; action failed: outcome unknown, not repeated");
+
+	// ---- arguments
+	setPhone([page()]);
+	for (const [name, args] of [["no expect", { ...tapBuy, expect: undefined }], ["no activity", { ...tapBuy, expect: { app: APP } }], ["no target", { action: "tap", x: 1, y: 1 }],
+		["empty target", { action: "tap", target: {} }], ["type only", { action: "tap", target: { type: "android.widget.Button" } }], ["misspelt selector", { action: "tap", target: { txt: "x" } }],
+		["misspelt argument", { ...tapBuy, reciever: CARD }], ["only x", { ...tapBuy, x: 1 }], ["bad rect", { action: "tap", target: { rect: [1, 2] } }], ["type without target", { action: "type", text: "x" }],
+		["ENTER without target", { action: "key", key: "ENTER" }], ["HOME", { action: "key", key: "HOME" }], ["unknown action", { action: "constructor" }], ["direction", { action: "swipe", direction: "u" }]]) {
+		await refused(name, "bad_arguments", args);
+	}
+	assert.deepStrictEqual(state().calls.filter((x) => x.startsWith("cli")), [], "bad arguments: not even read");
+	ok("missing, misspelt or unused arguments are refused");
+
+	// ---- token
+	setPhone([page()]);
+	for (const headers of [{}, { authorization: "Bearer wrong" }]) {
+		const x = await call("phone_screen", { device: DEV }, { port: AUTH, headers });
+		assert.deepStrictEqual([x.status, x.msg], [401, { error: "Unauthorized" }]);
+	}
+	assert.deepStrictEqual(state().calls, []);
+	assert.strictEqual(json(await call("phone_screen", { device: DEV }, { port: AUTH, headers: { authorization: "Bearer right" } })).outcome, "done");
+	ok("MOBILEMCP_AUTH also covers the new tools");
+
+	// ---- log: outcome and timings, no screen content
+	setPhone([page(node("TextView", [0, 2550, 100, 50], { text: SECRET }))]);
+	await act({ ...tapBuy, expect: { ...EXPECT, elements: [{ text: SECRET }] } });
+	await sleep(100);
+	const lines = on.log.split("\n").filter((l) => l.includes('"event":"guard"'));
+	assert.ok(lines.length > 20 && JSON.parse(lines.at(-1)).outcome === "done" && "check_ms" in JSON.parse(lines.at(-1)));
+	for (const x of [SECRET, TITLE.text, BUY.text, APP, "旧词", "新词"]) assert.ok(!on.log.includes(x), "no screen content in the log");
+	ok("log has outcome, reason and timings, no screen content");
+}
+
+main().then(() => 0, (e) => { console.error(e); return 1; }).then((code) => {
+	for (const p of kids) p.kill();
+	fs.rmSync(dir, { recursive: true, force: true });
+	process.exit(code);
+});

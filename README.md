@@ -158,6 +158,64 @@ client of the phone MCP gets it without installing anything else. Source: `guide
 - Both off unless set; with both off tool calls are passed through unchanged. Log events: `screen_woken`,
   `screen_recover`, `screen_still_no_ui`, `screen_check_failed`.
 
+## Screen structure and checked actions (optional, `PHONE_GUARD=1`, with the lease gateway)
+
+For programs that drive the phone (not for a model reading element lists). Two more tools (`guard.js`); every other tool
+keeps its name, arguments and replies. Unset = the tools do not exist. Both need the phone like any other phone tool (queueing,
+waking, first-call guide), and return one JSON object as the first text item. `outcome` is `done`, `refused` (nothing was sent
+to the phone) or `unknown` (sent, not confirmed: read the screen again, do not simply repeat). Anything but `done` is also an
+MCP error (`isError`).
+
+**`phone_screen(device)`** → `screen`: `app` (`package`, `activity`, `window` = the window with the input focus), `stable`
+(`false`: another window got the focus while reading) and `elements`, depth first:
+
+| Field | Meaning |
+|---|---|
+| `i`, `parent` | position in this list, and the element that contains it (`null` = root of a window). Valid for this reading only; not an `@ref` |
+| `window` | 0 = the topmost window. The soft keyboard counts as a window |
+| `clickable`, `editable`, `focused`, `selected`, `checked` | listed only when true |
+| `enabled`, `visible` | listed only when false |
+| `type`, `text`, `label`, `hint`, `id`, `pane`, `rect` | class, text, content description, hint, full resource id, pane title, `[x, y, width, height]` |
+
+**`phone_act(device, action, expect, …)`** reads the screen again, checks, acts and reads once more, all in one call:
+
+```json
+{"device": "…", "action": "tap",
+ "expect": {"app": "com.shop.app", "activity": "com.shop.app.DetailActivity", "elements": [{"text": "Size"}]},
+ "target": {"text": "Blue", "id": "com.shop.app:id/name", "rect": [40, 700, 500, 60]},
+ "receiver": {"type": "android.widget.FrameLayout", "rect": [20, 690, 560, 80]}}
+```
+
+- `action`: `tap` | `swipe` (`direction`, `distance`, `x`, `y`) | `type` (`text`) | `key` (`BACK`, `ENTER`, `BACKSPACE`).
+- `expect.app` and `expect.activity` must be the focused window, before and after the elements are read. `expect.elements`
+  (optional) must be on the screen: many apps show different pages in one activity.
+- `target` (fields `text`, `label`, `id`, `type`, `rect`; all given ones must be equal) must match one element. Required for
+  `tap`, `type`, `ENTER`, `BACKSPACE`; optional for `swipe` (the start point must then be on it and not covered).
+- A tap goes to the first clickable element from the target outwards. If that is not the target itself, it must be named in
+  `receiver`. A clickable element inside the target at that point is a refusal.
+- Refused as covered: any element of a window above, and any element of the same window at that point that neither contains
+  the target nor is contained in it, **whether it is over or under it** — Android does not tell (below).
+- `type`, `ENTER`, `BACKSPACE`: the target must be editable and the only thing with the input focus.
+- A refusal has `reason`, `detail`, `about` (the `i` of the elements it is about) and `screen` as it was. `done` has `target`,
+  `receiver`, `point` and the `screen` afterwards (`read_after: false` skips that reading).
+- `timing` (ms): `read_ms`, `check_ms`, `act_ms`, `read_after_ms`, `total_ms`.
+- Not sent either if, meanwhile, the caller released the phone or its connection closed. Other calls of the same holder that
+  need the screen wait until a checked action is over.
+
+**What is known and what is not** (from the sources of mobilecli 1.0.21 and Android 16, to be confirmed on a phone):
+
+- Containment, `clickable` and the order of windows are reported. The order of siblings is not: Android sorts them by position,
+  and mobilecli does not pass on `getDrawingOrder()`. Something in the same window lying *under* the target is therefore refused
+  too, e.g. a panel drawn in the page's own window.
+- Not reported: package and type of a window, `scrollable`, `long-clickable`, views that react to touches without saying they are
+  clickable. A window whose content cannot be read is missing without a trace.
+- If mobilecli can only use `uiautomator dump` (one window), reading fails instead of guessing.
+- **A gap remains** between reading the elements and the tap arriving (`check_ms` plus part of `act_ms`; not measured on a phone yet).
+  A change in that time is noticed only if the focused window changes before the last look at it; a layer appearing in the same
+  window, moving content or a notification sliding in is not.
+
+Logs: one `guard` event per call with outcome, reason and timings, never texts, ids or positions.
+
 ## Security notes
 
 - Anyone holding the Bearer token can fully control the phone (tap, type, install / uninstall apps, open any URL scheme).
@@ -199,7 +257,7 @@ scripts/preflight.sh                                  # before every push: clean
 file list and hashes uploaded as an artifact) → `smoke.sh` (refuses to start without a token, 401 without token,
 33 tools, adb ≥ 37, uid 1000, no shell, telemetry off; lease gateway with `PHONE_LEASE=1`: queueing, release, FIFO,
 hold, holder identity, first-call probation, honest release / forced release of a hold, `phone_guide` and the
-first-call guide — `smoke/lease_test.py`; guide content — `smoke/guide_check.py`; defaults: hold cap 120 s, guide
+first-call guide — `smoke/lease_test.py`; `PHONE_GUARD=1` with a fake phone — `smoke/guard_test.js`; guide content — `smoke/guide_check.py`; defaults: hold cap 120 s, guide
 loaded from the image) → push to
 ghcr from `main` only. The lease test also runs without docker or a phone: `smoke/run_lease_local.sh` (gateway.js against
 `smoke/fake_upstream.js`).
