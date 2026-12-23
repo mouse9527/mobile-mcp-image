@@ -167,12 +167,19 @@ to the phone) or `unknown` (sent, not confirmed: read the screen again, do not s
 MCP error (`isError`).
 
 **`phone_screen(device)`** → `screen`: `app` (`package`, `activity`, `window` = the window with the input focus), `stable`
-(`false`: another window got the focus while reading) and `elements`, depth first:
+(`false`: another window got the focus while reading), `page` (the `window` number of the focused window in `elements`;
+`null`: it was not read, or is not where the tree says), `windows` and `elements`.
+
+`windows`: every window that takes touches, front to back, from Android's input dispatcher: `name`, `rect`, `touch` (its
+touchable rectangles), `focused`, `same_app` (same app as the focused one). Windows whose content cannot be read are listed here
+although they are missing in `elements`. Not numbered like `elements`.
+
+`elements`, depth first:
 
 | Field | Meaning |
 |---|---|
 | `i`, `parent` | position in this list, and the element that contains it (`null` = root of a window). Valid for this reading only; not an `@ref` |
-| `window` | 0 = the topmost window. The soft keyboard counts as a window |
+| `window` | 0 = the topmost window that could be read. The soft keyboard counts as a window |
 | `clickable`, `editable`, `focused`, `selected`, `checked` | listed only when true |
 | `enabled`, `visible` | listed only when false |
 | `type`, `text`, `label`, `hint`, `id`, `pane`, `rect` | class, text, content description, hint, full resource id, pane title, `[x, y, width, height]` |
@@ -186,36 +193,44 @@ MCP error (`isError`).
  "receiver": {"type": "android.widget.FrameLayout", "rect": [20, 690, 560, 80]}}
 ```
 
-- `action`: `tap` | `swipe` (`direction`, `distance`, `x`, `y`) | `type` (`text`) | `key` (`BACK`, `ENTER`, `BACKSPACE`).
-- `expect.app` and `expect.activity` must be the focused window, before and after the elements are read. `expect.elements`
-  (optional) must be on the screen: many apps show different pages in one activity.
-- `target` (fields `text`, `label`, `id`, `type`, `rect`; all given ones must be equal) must match one element. Required for
-  `tap`, `type`, `ENTER`, `BACKSPACE`; optional for `swipe` (the start point must then be on it and not covered).
+- `action`: `tap` | `swipe` (`direction`, `distance`) | `type` (`text`) | `key` (`BACK`, `ENTER`, `BACKSPACE`).
+- `expect.app` and `expect.activity` must be the focused window, before and after the elements are read. `expect.elements` (at
+  least one) must be in the focused window with nothing over their centre: one activity can show many pages, so name what
+  tells this one.
+- `target` (fields `text`, `label`, `id`, `type`, `rect`; all given ones must be equal) must match one element of the focused
+  window. Required for everything but `BACK`. `x`, `y` (on the target; default its centre) is where to tap or start the swipe.
+- That point must belong to the focused window: the first window of `windows` whose `touch` contains it. This also finds popups
+  and floating layers whose content cannot be read. Nothing in other windows can be tapped (keys, popups without focus).
+- Any element of the same window at that point that neither contains the target nor is contained in it is a refusal,
+  **whether it is over or under it**: Android does not tell (below).
 - A tap goes to the first clickable element from the target outwards. If that is not the target itself, it must be named in
   `receiver`. A clickable element inside the target at that point is a refusal.
-- Refused as covered: any element of a window above, and any element of the same window at that point that neither contains
-  the target nor is contained in it, **whether it is over or under it** — Android does not tell (below).
 - `type`, `ENTER`, `BACKSPACE`: the target must be editable and the only thing with the input focus.
+- `BACK`: refused while another window of the same app that takes touches is in front of the page.
 - A refusal has `reason`, `detail`, `about` (the `i` of the elements it is about) and `screen` as it was. `done` has `target`,
   `receiver`, `point` and the `screen` afterwards (`read_after: false` skips that reading).
 - `timing` (ms): `read_ms`, `check_ms`, `act_ms`, `read_after_ms`, `total_ms`.
-- Not sent either if, meanwhile, the caller released the phone or its connection closed. Other calls of the same holder that
-  need the screen wait until a checked action is over.
 
-**What is known and what is not** (from the sources of mobilecli 1.0.21 and Android 16, to be confirmed on a phone):
+**While switched on**, calls that can change the screen or what is typed (also rotation, folding and the clipboard) are sent to
+the phone one at a time, so none falls between a check and its action. A call still waiting for its turn is dropped with an
+error if by then the caller has released the phone or its connection is closed, also if it holds the phone again.
 
-- Containment, `clickable` and the order of windows are reported. The order of siblings is not: Android sorts them by position,
-  and mobilecli does not pass on `getDrawingOrder()`. Something in the same window lying *under* the target is therefore refused
-  too, e.g. a panel drawn in the page's own window.
-- Not reported: package and type of a window, `scrollable`, `long-clickable`, views that react to touches without saying they are
-  clickable. A window whose content cannot be read is missing without a trace.
-- If mobilecli can only use `uiautomator dump` (one window), reading fails instead of guessing.
-- **A gap remains** between reading the elements and the tap arriving (`check_ms` plus part of `act_ms`; not measured on a phone yet).
-  A change in that time is noticed only if the focused window changes before the last look at it; a layer appearing in the same
-  window, moving content or a notification sliding in is not.
+**Known limits.** `phone_act` makes a wrong tap less likely; it does not prove which view handles it. From the sources of
+mobilecli 1.0.21 and Android 13 to 16, not confirmed on a phone:
+
+| Not known, or not covered | What can happen |
+|---|---|
+| Whether a container intercepts the touch, or a view reacts without saying it is clickable. `clickable` is what the app declares | The tap does something else than the element says, although every check passed and the screen stood still |
+| Which of two overlapping elements of one window is in front (Android sorts them by position, mobilecli does not pass on `getDrawingOrder()`) | Refused although the target may be on top, e.g. on a panel drawn in the page's own window |
+| A layer that the app leaves out of its accessibility tree, or draws itself, in the page's own window | Not seen. The tap goes to that layer |
+| What changes between reading and the tap arriving (`check_ms` plus part of `act_ms`; not measured on a phone). Windows are looked at last, elements before them | A layer or moved content in the same window is missed; a window appearing after the last look too |
+| What a swipe passes over after its start, and what `BACK` does in the app | Only the start point and the page are checked |
+| Windows that only watch touches (`SPY`, e.g. the system's gesture navigation) can take a gesture over | A swipe starting at the edge of the screen may become a system gesture |
+| Landscape: the window list is in portrait coordinates | Refused (`window_unread`) |
+| A phone whose `dumpsys input` looks different, or mobilecli falling back to `uiautomator dump` (one window) | Reading fails; nothing is sent |
 
 To check this on a real phone without deploying anything or touching the screen: `smoke/guard_probe.js` (one reading, prints
-counts and positions, no texts).
+counts, window names and positions, no texts).
 
 Logs: one `guard` event per call with outcome, reason and timings, never texts, ids or positions.
 

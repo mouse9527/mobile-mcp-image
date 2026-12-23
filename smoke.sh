@@ -189,7 +189,7 @@ guard_run() { # guard_run <tool> <arguments json> [docker args]: one call throug
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["content"][0]["text"])'
 }
 trap 'cleanup; docker rm -f "$NAME-noauth" "$NAME-open" "$NAME-lease" "$NAME-wake" "$NAME-guard" >/dev/null 2>&1 || true' EXIT
-out=$(guard_run phone_act '{"device":"phone.lan:5555","action":"tap","target":{"text":"Search"},"expect":{"app":"com.shop.app","activity":"com.shop.app.MainActivity"}}' -e MOBILECLI_PATH=/smoke/fake_mobilecli.js)
+out=$(guard_run phone_act '{"device":"phone.lan:5555","action":"tap","target":{"text":"Search"},"expect":{"app":"com.shop.app","activity":"com.shop.app.MainActivity","elements":[{"text":"Search"}]}}' -e MOBILECLI_PATH=/smoke/fake_mobilecli.js)
 echo "$out" | grep -q '^tools 39$' || fail "guard: expected 33 + 4 + 2 tools: $out"
 echo "$out" | grep -q '"outcome":"done"' || fail "guard: tap not done: $out"
 grep -q '"cli io tap 250,250 --device phone.lan:5555"' "$GDIR/phone.json" || fail "guard: the tap did not reach mobilecli through mobile-mcp"

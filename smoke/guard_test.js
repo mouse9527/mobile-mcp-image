@@ -21,7 +21,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---- the fake mobile-mcp: real tool names, actions go to the fake mobilecli like the real one's do
 const UP_TOOLS = ["mobile_list_available_devices", "mobile_list_elements_on_screen", "mobile_click_on_screen_at_coordinates", "mobile_swipe_on_screen",
-	"mobile_type_keys", "mobile_press_button"].map((name) => ({ name, description: `up ${name}`, inputSchema: { type: "object", properties: { device: { type: "string" } } } }));
+	"mobile_type_keys", "mobile_press_button", "mobile_set_orientation", "mobile_clipboard"].map((name) => ({ name, description: `up ${name}`, inputSchema: { type: "object", properties: { device: { type: "string" } } } }));
 const LIST = "One element per line: @ref Type text= label=\n@e1 TextView text=\"x\" at=0,0 size=10x10";
 const upstream = http.createServer((req, res) => {
 	let body = "";
@@ -33,7 +33,8 @@ const upstream = http.createServer((req, res) => {
 		if (method === "tools/list") return reply({ tools: UP_TOOLS });
 		const a = params.arguments;
 		const io = { mobile_click_on_screen_at_coordinates: ["tap", `${a.x},${a.y}`], mobile_swipe_on_screen: ["swipe", a.direction, `${a.x},${a.y}`, `${a.distance}`],
-			mobile_type_keys: ["text", a.text], mobile_press_button: ["button", a.button] }[params.name];
+			mobile_type_keys: ["text", a.text], mobile_press_button: ["button", a.button],
+			mobile_set_orientation: ["orientation", a.orientation], mobile_clipboard: ["clipboard", a.text] }[params.name];
 		if (io) return execFile(process.execPath, [CLI, "io", ...io, "--device", a.device], { env: ENV }, (e) => say(e ? "Error: device went away" : "ok", !!e));
 		if (params.name === "mobile_list_elements_on_screen") return say(LIST);
 		if (params.name === "mobile_list_available_devices") return say("devices");
@@ -54,20 +55,23 @@ const json = (r) => ({ ...JSON.parse(r.msg.result.content[0].text), isError: !!r
 const state = () => JSON.parse(fs.readFileSync(STATE, "utf8"));
 const acted = () => state().calls.filter((c) => c.startsWith("cli io "));
 const setPhone = (roots, more = {}) => fs.writeFileSync(STATE, JSON.stringify({ wake: "Awake", focus: FOCUS, roots, calls: [], ...more }));
-const EXPECT = { app: APP, activity: PAGE };
+const MARK = { text: "店铺首页" }; // tells the page
+const EXPECT = { app: APP, activity: PAGE, elements: [MARK] };
 const act = async (args, o) => json(await call("phone_act", { device: DEV, expect: EXPECT, ...args }, o));
 
 // ---- the fake screen, in the shape mobilecli prints (every flag present, children null when there are none)
 const node = (cls, rect, props = {}, children = null) => ({ class: `android.widget.${cls}`, text: "", hint: "", "content-desc": "", "resource-id": "", focused: false,
 	enabled: true, checked: false, checkable: false, clickable: false, selected: false, visible: true, range: null, editable: false, "pane-title": "",
 	rect: { x: rect[0], y: rect[1], width: rect[2], height: rect[3] }, ...props, children });
+const root = (children) => node("FrameLayout", [0, 0, 1200, 2670], {}, [node("TextView", [900, 120, 280, 90], MARK), ...children]);
 const TITLE = { text: "无线耳机 第三代", id: `${APP}:id/title` };
 const title = () => node("TextView", [40, 700, 500, 60], { text: TITLE.text, "resource-id": TITLE.id });
 const card = (children) => node("FrameLayout", [20, 300, 560, 600], { clickable: true }, children || [node("ImageView", [20, 300, 560, 380]), title()]);
 const buy = (props) => node("Button", [600, 2400, 400, 120], { text: "加入购物车", clickable: true, ...props });
 const field = (props) => node("EditText", [100, 120, 700, 90], { text: "旧词", "resource-id": `${APP}:id/search`, clickable: true, editable: true, focused: true, ...props });
-const page = (...extra) => node("FrameLayout", [0, 0, 1200, 2670], {}, [field({ focused: false }), node("RecyclerView", [0, 250, 1200, 2100], {}, [card()]), buy(), ...extra]);
+const page = (...extra) => root([field({ focused: false }), node("RecyclerView", [0, 250, 1200, 2100], {}, [card()]), buy(), ...extra]);
 const CARD = { type: "android.widget.FrameLayout", rect: [20, 300, 560, 600] };
+const LISTVIEW = { type: "android.widget.RecyclerView", rect: [0, 250, 1200, 2100] };
 const BUY = { text: "加入购物车" };
 
 async function refused(name, reason, args, o) {
@@ -183,7 +187,7 @@ async function main() {
 		r = await refused(name, reason, tapBuy);
 		assert.ok(r.screen.elements.length > 0, `${name}: the screen comes with the refusal`);
 		if (name.includes("changed while")) continue;
-		for (const other of [{ action: "swipe", direction: "up", x: 600, y: 1500 }, { action: "key", key: "BACK" }]) {
+		for (const other of [{ action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 }, { action: "key", key: "BACK" }]) {
 			setPhone([page()], more);
 			await refused(`${name}, ${other.action}`, reason, other);
 		}
@@ -191,7 +195,7 @@ async function main() {
 		await refused(`${name}, type`, reason, { action: "type", target: { id: `${APP}:id/search`, rect: [100, 120, 700, 90] }, text: "新词" });
 	}
 	setPhone([page()]);
-	await refused("page element missing", "page_changed", { ...tapBuy, expect: { ...EXPECT, elements: [TITLE, { text: "已选：黑色" }] } });
+	await refused("page element missing", "page_changed", { ...tapBuy, expect: { ...EXPECT, elements: [MARK, { text: "已选：黑色" }] } });
 	setPhone([page()], { focus: `${APP}/.MainActivity` });
 	assert.strictEqual((await act({ ...tapBuy, expect: { app: APP, activity: ".MainActivity", elements: [TITLE] } })).outcome, "done", "short and full activity names are the same page");
 	ok("app, page, page element or focused window not as expected, also while reading: nothing sent (tap, swipe, back, type)");
@@ -204,9 +208,9 @@ async function main() {
 	await refused("point outside", "point_outside_target", { ...tapBuy, x: 10, y: 10 });
 	setPhone([page(node("Button", [100, 2400, 400, 120], { text: "加入购物车", clickable: true }))]);
 	assert.strictEqual((await refused("two of them", "target_ambiguous", tapBuy)).about.length, 2);
-	setPhone([page(buy({ visible: false }))].map((p) => { p.children.splice(2, 1); return p; }));
+	setPhone([page(buy({ visible: false }))].map((p) => { p.children.splice(3, 1); return p; }));
 	await refused("invisible", "target_not_visible", tapBuy);
-	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [node("FrameLayout", [600, 2400, 400, 120], { text: "加入购物车", clickable: true }, [node("TextView", [650, 2420, 300, 80], { text: "加入购物车" })])])]);
+	setPhone([root([node("FrameLayout", [600, 2400, 400, 120], { text: "加入购物车", clickable: true }, [node("TextView", [650, 2420, 300, 80], { text: "加入购物车" })])])]);
 	r = await act({ ...tapBuy, receiver: { text: "加入购物车", type: "android.widget.FrameLayout" } });
 	assert.deepStrictEqual([r.outcome, r.target.type], ["done", "android.widget.TextView"], "a wrapper repeating its child's text is one target");
 	ok("target text, id or position changed, several or invisible: nothing sent");
@@ -225,34 +229,97 @@ async function main() {
 	}
 	setPhone([node("FrameLayout", [0, 1800, 1200, 870], {}), page()]);
 	r = await refused("dialog window over it", "covered_by_window", tapBuy);
-	assert.strictEqual(r.screen.elements[r.about[0]].window, 0);
-	setPhone([page(), node("FrameLayout", [0, 0, 1200, 2670], {}, [node("TextView", [0, 2300, 1200, 300], { text: "后面的窗口" })])]);
+	assert.match(r.detail, /f000 Window 0/);
+	setPhone([page(), node("FrameLayout", [0, 100, 1200, 2570], {}, [node("TextView", [0, 2300, 1200, 300], { text: "后面的窗口" })])], { at: 0 });
 	assert.strictEqual((await act(tapBuy)).outcome, "done", "a window behind does not matter");
 	setPhone([page()]);
 	r = await act({ action: "tap", target: TITLE, receiver: CARD });
 	assert.strictEqual(r.outcome, "done", "containers without text around the target are not layers over it");
-	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [card([title(), node("ImageButton", [250, 560, 100, 90], { clickable: true })])])]);
+	setPhone([root([card([title(), node("ImageButton", [250, 560, 100, 90], { clickable: true })])])]);
 	r = await refused("a button inside the card", "other_receiver", { action: "tap", target: CARD });
 	assert.strictEqual(r.screen.elements[r.about[0]].type, "android.widget.ImageButton");
-	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [title()])]);
+	setPhone([root([title()])]);
 	await refused("nothing clickable", "no_receiver", { action: "tap", target: TITLE });
-	setPhone([node("FrameLayout", [0, 0, 1200, 2670], {}, [buy({ enabled: false })])]);
+	setPhone([root([buy({ enabled: false })])]);
 	await refused("disabled", "receiver_disabled", tapBuy);
 	ok("layer over the target (same window: any unrelated element; other window; keyboard), button inside it, nothing clickable: nothing sent");
 
+	// ---- windows whose content cannot be read are in no tree, but take touches all the same
+	const swipe = { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 };
+	const back = { action: "key", key: "BACK" };
+	const FULL = [0, 0, 1200, 2670];
+	for (const [name, args] of [["tap", tapBuy], ["swipe", swipe], ["back", back]]) {
+		setPhone([page()], { over: [{ title: "PopupWindow:9f", rect: FULL, config: "NOT_FOCUSABLE" }] });
+		r = await refused(`${name}: unread layer over the whole page`, "page_covered", args);
+		assert.match(r.detail, /PopupWindow:9f/);
+		assert.deepStrictEqual(r.screen.windows.map((w) => [w.name, w.focused]), [["a00 PopupWindow:9f", undefined], [`1a2b3c ${FOCUS}`, true]], "the caller sees it too");
+	}
+	const low = { title: "Floating", rect: [0, 1000, 1200, 1670] }; // leaves the page's mark free
+	for (const [name, args, reason] of [["tap", tapBuy, "covered_by_window"], ["swipe", swipe, "covered_by_window"], ["back", back, "popup_open"]]) {
+		setPhone([page()], { over: [{ ...low, uid: 10200 }] });
+		await refused(`${name}: unread layer of the app`, reason, args);
+	}
+	setPhone([page()], { over: [{ title: "Bubble", rect: FULL, touch: [[1100, 2420, 100, 100], [0, 1480, 700, 40]] }] });
+	assert.strictEqual((await act(tapBuy)).outcome, "done", "only its touchable region counts");
+	setPhone([page()], { over: [{ title: "Bubble", rect: FULL, touch: [[1100, 2420, 100, 100], [0, 1480, 700, 40]] }] });
+	await refused("second rect of the region", "covered_by_window", swipe);
+	setPhone([page()], { over: [{ title: "Toast", rect: FULL, config: "NOT_FOCUSABLE | NOT_TOUCHABLE | TRUSTED_OVERLAY", uid: 10200 }, { title: "[Gesture Monitor] edge", rect: FULL, config: "NOT_FOCUSABLE | TRUSTED_OVERLAY | SPY" },
+		{ title: "Gone", rect: FULL, config: "NOT_VISIBLE" }, { title: "Empty", rect: FULL, touch: [] }], behind: [{ title: "Launcher", rect: FULL }] });
+	assert.strictEqual((await act(back)).outcome, "done", "windows that take no touches do not matter");
+	setPhone([node("FrameLayout", FULL, {}, [node("Button", [0, 1800, 100, 100], { text: "q", clickable: true })]), page()], { regions: { 0: [[0, 1700, 1200, 500]] } });
+	assert.strictEqual((await act({ action: "tap", target: TITLE, receiver: CARD })).outcome, "done", "a keyboard window as large as the screen: above the keys the page gets the tap");
+	ok("window that cannot be read (popup, floating layer) over the point or the page: nothing sent; ones that take no touches do not matter");
+
+	// ---- the tree of the focused window must be known, not one behind it
+	setPhone([page()], { at: -1, over: [{ title: FOCUS, hash: "1a2b3c", rect: [100, 800, 1000, 1000], uid: 10200 }] });
+	for (const args of [tapBuy, swipe, back]) await refused("focused dialog unread", "window_unread", args);
+	assert.strictEqual(json(await call("phone_screen", { device: DEV })).screen.page, null);
+	setPhone([page()], { at: -1, over: [{ title: FOCUS, hash: "1a2b3c", rect: FULL, touch: [[0, 1300, 1200, 1370]], uid: 10200 }], behind: [] });
+	await refused("focused layer as large as the page unread", "window_unread", tapBuy);
+	setPhone([page(), root([buy({ text: "后面的按钮" })])], { at: 0, regions: { 0: [[0, 0, 1200, 2600]] } });
+	r = await act(tapBuy);
+	assert.deepStrictEqual([r.outcome, r.screen.page], ["done", 0], "two of the same size, both read: told apart by their order");
+	setPhone([page(), root([buy({ text: "后面的按钮" })])], { at: 0, regions: { 0: [[0, 0, 1200, 2600]] } });
+	await refused("target only in the window behind", "target_not_found", { action: "tap", target: { text: "后面的按钮" } });
+	setPhone([page()], { at: -1, over: [{ title: FOCUS, hash: "1a2b3c", rect: [0, 0, 2670, 1200] }] });
+	await refused("rotated", "window_unread", tapBuy);
+	ok("focused window not read, or not where the tree says: nothing sent");
+
+	// ---- the page itself: one activity shows many
+	const popup = (...children) => node("FrameLayout", [0, 900, 1200, 900], {}, children);
+	const other = page();
+	other.children.shift();
+	setPhone([popup(node("TextView", [100, 1000, 300, 60], MARK)), other]);
+	await refused("mark only in a popup", "page_changed", back);
+	for (const args of [tapBuy, swipe, back]) {
+		setPhone([page(node("FrameLayout", [0, 0, 1200, 400], { clickable: true }))]);
+		await refused("mark under a layer of the same window", "page_covered", args);
+	}
+	ok("what tells the page must be in the focused window and not covered (tap, swipe, back)");
+
+	// ---- formats of the window list
+	for (const inputFormat of [13, 14]) {
+		setPhone([page()], { inputFormat, over: [{ ...low, config: "NOT_FOCUSABLE | TRUSTED_OVERLAY" }] });
+		await refused(`format ${inputFormat}`, "covered_by_window", tapBuy);
+		setPhone([page()], { inputFormat, over: [{ ...low, config: "NOT_TOUCHABLE" }] });
+		assert.strictEqual((await act(tapBuy)).outcome, "done", `format ${inputFormat}`);
+	}
+	setPhone([page()], { inputFormat: "unknown" });
+	await refused("unknown format", "read_failed", tapBuy);
+	setPhone([page()], { over: [{ ...low, title: "two\nlines" }] });
+	await refused("a line that is not understood", "read_failed", tapBuy);
+	ok("window list of Android 13 to 16; not understood, even one line of it: nothing sent");
+
 	// ---- swipe, back, type
 	setPhone([page()]);
-	r = await act({ action: "swipe", direction: "up", x: 600, y: 1500, distance: 700 });
+	r = await act({ action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500, distance: 700 });
 	assert.deepStrictEqual([r.outcome, acted()], ["done", [`cli io swipe up 600,1500 700 --device ${DEV}`]]);
-	const LISTVIEW = { type: "android.widget.RecyclerView", rect: [0, 250, 1200, 2100] };
-	setPhone([page()]);
-	assert.strictEqual((await act({ action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500, distance: 700 })).outcome, "done");
 	setPhone([page(node("ImageView", [400, 1300, 400, 400]))]);
 	await refused("swipe under a small picture", "overlap", { action: "swipe", direction: "up", target: LISTVIEW, x: 600, y: 1500 });
 	setPhone([page()]);
 	assert.deepStrictEqual([(await act({ action: "key", key: "BACK" })).outcome, acted()], ["done", [`cli io button BACK --device ${DEV}`]]);
 	const FIELD = { id: `${APP}:id/search`, text: "旧词" };
-	const inputPage = (props, ...extra) => node("FrameLayout", [0, 0, 1200, 2670], {}, [field(props), ...extra]);
+	const inputPage = (props, ...extra) => root([field(props), ...extra]);
 	setPhone([keyboard, inputPage()]);
 	r = await act({ action: "type", target: FIELD, text: "新词" });
 	assert.deepStrictEqual([r.outcome, acted()], ["done", [`cli io text 新词 --device ${DEV}`]]);
@@ -297,6 +364,52 @@ async function main() {
 	const both = await Promise.all([act({ ...tapBuy, read_after: false }), sleep(150).then(() => call("mobile_press_button", { device: DEV, button: "HOME" }))]);
 	assert.strictEqual(both[0].outcome, "done");
 	assert.deepStrictEqual(acted().map((x) => x.split(" ")[2]), ["tap", "button"], "in turn");
+	// rotation and the clipboard change where a tap lands and what is typed: they take their turn, plain queries do not
+	for (const [tool, args, what] of [["mobile_set_orientation", { orientation: "landscape" }, "orientation"], ["mobile_clipboard", { text: "x" }, "clipboard"]]) {
+		setPhone([page()], { dumpMs: 300 });
+		const order = [];
+		await Promise.all([act({ ...tapBuy, read_after: false }).then((x) => { assert.strictEqual(x.outcome, "done"); order.push("act"); }), sleep(150).then(() => call(tool, { device: DEV, ...args })),
+			sleep(150).then(() => call("mobile_list_available_devices", {})).then(() => order.push("list"))]);
+		assert.deepStrictEqual([acted().map((x) => x.split(" ")[2]), order], [["tap", what], ["list", "act"]], tool);
+	}
+	// waiting for its turn when the phone is released: dropped, also when the same caller has it again by then
+	for (const next of ["other", "me"]) {
+		await call("lease_release", {});
+		setPhone([page()], { dumpMs: 700 });
+		slow = act(tapBuy);
+		await sleep(150);
+		const queued = call("mobile_press_button", { device: DEV, button: "HOME" });
+		const queuedAct = act({ action: "key", key: "BACK" });
+		await sleep(200);
+		assert.match((await call("lease_release", {})).msg.result.content[0].text, /已释放/);
+		const later = await call("mobile_press_button", { device: DEV, button: "VOLUME_UP" }, { holder: next });
+		assert.strictEqual(later.msg.result.content[0].text, "ok");
+		const old = await queued;
+		assert.ok(old.msg.result.isError && /没有执行/.test(old.msg.result.content[0].text), `${next}: queued tool dropped`);
+		assert.deepStrictEqual([(await slow).reason, (await queuedAct).reason], ["lease_lost", "lease_lost"]);
+		assert.deepStrictEqual(acted(), [`cli io button VOLUME_UP --device ${DEV}`], `${next}: only the call of the new lease reaches the phone`);
+		await call("lease_release", {}, { holder: next });
+	}
+	// a call of the old lease that ends must not touch the count or the end of the new one
+	setPhone([page()], { dumpMs: 700 });
+	slow = act(tapBuy);
+	await sleep(300);
+	await call("lease_release", {});
+	assert.match((await call("lease_hold", { seconds: 1 })).msg.result.content[0].text, /已为当前任务保留/);
+	assert.strictEqual((await slow).reason, "lease_lost");
+	await sleep(1300);
+	assert.match((await call("lease_status", {}, { holder: "other" })).msg.result.content[0].text, /手机空闲/, "the new lease ends when it should");
+	// the caller of a waiting call is gone: not sent later
+	setPhone([page()], { dumpMs: 500 });
+	slow = act({ ...tapBuy, read_after: false });
+	const gone = new AbortController();
+	const left = sleep(100).then(() => call("mobile_press_button", { device: DEV, button: "HOME" }, { signal: gone.signal })).catch(() => "aborted");
+	await sleep(300);
+	gone.abort();
+	assert.deepStrictEqual([await left, (await slow).outcome], ["aborted", "done"]);
+	await sleep(300);
+	assert.deepStrictEqual(acted().map((x) => x.split(" ")[2]), ["tap"], "caller gone while waiting: not sent");
+	ok("calls waiting for their turn: dropped when the phone was released or the caller left; rotation and clipboard take turns");
 	ok("needs the phone like every other tool; released, or caller gone, while checking: nothing sent; one at a time");
 
 	// ---- screen off: woken first
@@ -322,10 +435,11 @@ async function main() {
 
 	// ---- arguments
 	setPhone([page()]);
-	for (const [name, args] of [["no expect", { ...tapBuy, expect: undefined }], ["no activity", { ...tapBuy, expect: { app: APP } }], ["no target", { action: "tap", x: 1, y: 1 }],
+	for (const [name, args] of [["no expect", { ...tapBuy, expect: undefined }], ["no activity", { ...tapBuy, expect: { app: APP, elements: [MARK] } }], ["nothing that tells the page", { ...tapBuy, expect: { app: APP, activity: PAGE } }],
+		["empty elements", { ...tapBuy, expect: { ...EXPECT, elements: [] } }], ["swipe without target", { action: "swipe", direction: "up", x: 1, y: 1 }], ["no target", { action: "tap", x: 1, y: 1 }],
 		["empty target", { action: "tap", target: {} }], ["type only", { action: "tap", target: { type: "android.widget.Button" } }], ["misspelt selector", { action: "tap", target: { txt: "x" } }],
 		["misspelt argument", { ...tapBuy, reciever: CARD }], ["only x", { ...tapBuy, x: 1 }], ["bad rect", { action: "tap", target: { rect: [1, 2] } }], ["type without target", { action: "type", text: "x" }],
-		["ENTER without target", { action: "key", key: "ENTER" }], ["HOME", { action: "key", key: "HOME" }], ["unknown action", { action: "constructor" }], ["direction", { action: "swipe", direction: "u" }]]) {
+		["ENTER without target", { action: "key", key: "ENTER" }], ["HOME", { action: "key", key: "HOME" }], ["unknown action", { action: "constructor" }], ["direction", { action: "swipe", target: LISTVIEW, direction: "u" }]]) {
 		await refused(name, "bad_arguments", args);
 	}
 	assert.deepStrictEqual(state().calls.filter((x) => x.startsWith("cli")), [], "bad arguments: not even read");
@@ -351,17 +465,18 @@ async function main() {
 	ok("log has outcome, reason and timings, no screen content");
 
 	// ---- the read-only check for a real phone (guard_probe.js), piped into node as documented there
-	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200]))]);
+	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200]))], { over: [{ title: SECRET, rect: [0, 100, 1200, 100] }] });
 	const probe = await new Promise((resolve) => {
 		const p = execFile(process.execPath, ["-"], { env: ENV, cwd: path.join(__dirname, "..") }, (e, stdout, stderr) => resolve({ e, stdout, stderr }));
 		p.stdin.end(["guard.js", "smoke/guard_probe.js"].map((f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8")).join(""));
 	});
 	assert.ok(!probe.e, probe.stderr);
 	const found = JSON.parse(probe.stdout);
-	assert.deepStrictEqual([found.app_page, found.stable, found.windows.length, found.taps, found.texts], [true, true, 1, { ok: 2, overlap: 1 }, { ok: 2, overlap: 1 }]);
+	assert.deepStrictEqual([found.app_page, found.stable, found.page, found.trees.length, found.touch.map((w) => w.name)], [true, true, 0, 1, ["(other)", `1a2b3c ${FOCUS}`]]);
+	assert.deepStrictEqual([found.taps, found.texts], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
 	assert.deepStrictEqual(found.in_the_way.map((x) => [x.rect, x.times]), [[[0, 2380, 1200, 200], 2]]);
-	assert.ok(![TITLE.text, BUY.text, "旧词"].some((x) => probe.stdout.includes(x)), "no texts");
-	assert.deepStrictEqual(state().calls, ["devices", `-s ${DEV} shell dumpsys window displays`, `cli dump ui --format raw --full --device ${DEV}`, `-s ${DEV} shell dumpsys window displays`], "one reading, nothing else");
+	assert.ok(![TITLE.text, BUY.text, "旧词", SECRET].some((x) => probe.stdout.includes(x)), "no texts");
+	assert.deepStrictEqual(state().calls, ["devices", `-s ${DEV} shell dumpsys window displays`, `cli dump ui --format raw --full --device ${DEV}`, `-s ${DEV} shell dumpsys window displays; dumpsys input`], "one reading, nothing else");
 	ok("guard_probe.js: one reading, no action, no texts printed");
 }
 

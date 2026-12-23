@@ -373,21 +373,23 @@ async function onToolCall(req, res, msg) {
 		return sendJson(res, toolResult(msg.id, busyText(who), true));
 	}
 	const waited = now() - t0;
-	holder.inflight++;
-	const lease = holder;
+	const lease = holder; // this very lease: after a release the same caller may already hold a new one
+	lease.inflight++;
 	try {
 		const appendix = needsGuide(who) ? GUIDE_APPENDIX : null;
 		const logCall = (event, extra) => log(event, who, extra);
-		const run = () => (guarded ? callGuarded(req, res, msg, tool, args, logCall, appendix, () => holder === lease)
-			: callPhone(req, res, msg, tool, args, logCall, appendix));
-		// a parallel call of the same holder must not act between a check and its action
-		if (await (guard.ON && !screen.NO_SCREEN.has(tool) ? oneByOne(run) : run())) {
+		// calls take turns, so one may have to wait: why it must not be sent to the phone any more, or null
+		const stopped = () => (!guard.ON ? null : holder !== lease ? ["lease_lost", "手机的占用已经结束"]
+			: res.destroyed || req.socket.destroyed ? ["caller_gone", "调用方已经断开"] : null);
+		const run = () => (guarded ? callGuarded : callPhone)(req, res, msg, tool, args, logCall, appendix, stopped);
+		// a parallel call of the same holder must not change anything between a check and its action
+		if (await (guard.ON && !guard.NO_TURN.has(tool) ? oneByOne(run) : run())) {
 			guideSeen.set(who.id, now());
 			log("guide_appended", who, { tool });
 		}
 	} finally {
-		if (holder && holder.id === who.id) {
-			holder.inflight--;
+		lease.inflight--;
+		if (holder === lease) {
 			let idle = IDLE;
 			if (who.via === "session") {
 				const n = (seenClients.get(who.id) || 0) + 1;
@@ -428,11 +430,18 @@ const resultText = (msg) => ((msg && msg.result && msg.result.content) || []).fi
 // a phone tool call: screen on first (PHONE_WAKE), one recovery + retry when a read-only call finds no UI hierarchy,
 // element lists trimmed (ELEMENTS_TRIM), `appendix` (the core guide) added after the result. With both switches off and
 // no appendix this is a plain pass-through. Returns true when the appendix went out.
-async function callPhone(req, res, msg, tool, args, log, appendix) {
+async function callPhone(req, res, msg, tool, args, log, appendix, stopped) {
+	const dropped = () => {
+		const why = stopped();
+		if (why) { log("call_dropped", { tool, reason: why[0] }); sendJson(res, toolResult(msg.id, `没有执行：${why[1]}。`, true)); }
+		return !!why;
+	};
+	if (dropped()) return false;
 	const body = JSON.stringify({ ...msg, params: { ...msg.params, arguments: args } });
 	if (!screen.WAKE && !screen.TRIM && !appendix) { await forward(req, body, res); return false; }
 	const awake = await screen.ensureAwake(tool, log);
 	if (!awake.ok) { sendJson(res, toolResult(msg.id, screen.WAKE_FAILED(awake.detail), true)); return false; }
+	if (dropped()) return false;
 	let r = await upstream(req, body);
 	let out = unwrap(r.data);
 	const failed = (o) => !o || o.error || (o.result && o.result.isError);
@@ -468,17 +477,21 @@ const oneByOne = (fn) => {
 };
 
 // phone_screen / phone_act (guard.js): screen on first, then read / check / act. Same return value as callPhone
-async function callGuarded(req, res, msg, tool, args, log, appendix, held) {
+async function callGuarded(req, res, msg, tool, args, log, appendix, stopped) {
+	const why = stopped();
+	if (why) {
+		log("call_dropped", { tool, reason: why[0] });
+		sendJson(res, toolResult(msg.id, JSON.stringify({ outcome: "refused", reason: why[0], detail: why[1], timing: {} }), true));
+		return false;
+	}
 	const awake = await screen.ensureAwake(tool, log);
 	if (!awake.ok) { sendJson(res, toolResult(msg.id, screen.WAKE_FAILED(awake.detail), true)); return false; }
-	const { result, isError } = await guard.run(tool, args, { log,
+	const { result, isError } = await guard.run(tool, args, { log, stopped,
 		send: async (name, callArgs) => {
 			const r = await upstream(req, JSON.stringify({ jsonrpc: "2.0", id: msg.id, method: "tools/call", params: { name, arguments: callArgs } }));
 			const out = unwrap(r.data);
 			return { ok: !!(out && out.result && !out.result.isError), text: resultText(out) || r.data };
-		},
-		stopped: () => (!held() ? ["lease_lost", "核对期间手机的占用已经结束"]
-			: res.destroyed || req.socket.destroyed ? ["caller_gone", "核对期间调用方断开了"] : null) });
+		} });
 	const reply = toolResult(msg.id, JSON.stringify(result), isError);
 	if (appendix) reply.result.content.push({ type: "text", text: appendix });
 	sendJson(res, reply);
