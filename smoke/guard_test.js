@@ -325,8 +325,14 @@ async function main() {
 		setPhone([focusedPage], { over: [shade] });
 		assert.strictEqual((await act(args)).outcome, "done", args.action);
 	}
-	setPhone([page()], { focusedApp: "com.other.app/.Main" });
-	await refused("another app's window called like this app's page", "focus_not_app", tapBuy);
+	for (const args of [tapBuy, swipe, back, typeNew]) {
+		for (const focusedApp of ["com.other.app/.MainActivity", `${APP}/.DetailActivity`, `${APP}/${PAGE}2`]) {
+			setPhone([focusedPage], { focusedApp });
+			await refused(`${args.action}: window called like the expected page, but it is ${focusedApp}`, "focus_not_app", args);
+		}
+		setPhone([focusedPage], { focusedApp: `${APP}/.MainActivity` }); // as Android prints it: short here, full in the title
+		assert.strictEqual((await act(args)).outcome, "done", args.action);
+	}
 	ok("focus moved between the lists, windows changed while reading, window with a borrowed title: nothing sent (tap, swipe, back, type)");
 
 	// ---- the page itself: one activity shows many
@@ -535,7 +541,7 @@ async function probeTests() {
 	fs.writeFileSync(adbTrap, setsTrap);
 	fs.writeFileSync(path.join(home, "package.json"), JSON.stringify({ version: "1.0.21" }));
 	const LEAK = `${SECRET} ${DEV} 192.0.2.7:41234`; // in every error the fakes give
-	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词", "8899", APP];
+	const secrets = [SECRET, DEV, "192.0.2.7", "41234", TITLE.text, BUY.text, MARK.text, "旧词", "8899", "Buyername", "android", APP];
 	const asked = [];
 	let w; // what is there in this case
 
@@ -588,14 +594,17 @@ async function probeTests() {
 		return { code: r.code, ...JSON.parse(r.stdout) };
 	};
 
-	// what an app can name itself may look like an identifier and still be somebody's order or address
-	setPhone([page(node("FrameLayout", [0, 2380, 1200, 200], { class: "com.shop.app.User_8899", "resource-id": `${APP}:id/addr_8899` }))],
+	// what an app can name itself may look like an identifier, or like one of Android's, and still be somebody's name or order
+	const named = page(node("FrameLayout", [0, 2380, 1200, 200], { class: "android.widget.Buyername", "resource-id": `${APP}:id/addr_8899` }));
+	named.class = "androidx.Buyername";
+	setPhone([named],
 		{ over: [{ title: "order_8899", rect: [0, 100, 1200, 100] }, { title: SECRET, rect: [0, 0, 9, 9] }] });
 	const found = await probe();
-	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.listed, found.trees.length, found.touch], [0, true, true, true, 0, 1, 1, [
+	assert.deepStrictEqual([found.code, found.ok, found.app_page, found.stable, found.page, found.listed, found.trees, found.touch], [0, true, true, true, 0, 1,
+		[{ window: 0, rect: FULL_SCREEN, elements: 9, clickable: 3, focused: 0 }], [
 		{ rect: [0, 100, 1200, 100], touch: [[0, 100, 1200, 100]] }, { rect: [0, 0, 9, 9], touch: [[0, 0, 9, 9]] }, { rect: FULL_SCREEN, touch: [FULL_SCREEN], focused: true, same_app: true }]]);
 	assert.deepStrictEqual([found.taps, found.texts], [{ covered_by_window: 1, ok: 1, overlap: 1 }, { covered_by_window: 2, ok: 1, overlap: 1 }]);
-	assert.deepStrictEqual(found.in_the_way, [{ times: 2, type: "(other)", rect: [0, 2380, 1200, 200], clickable: false, visible: true }]);
+	assert.deepStrictEqual(found.in_the_way, [{ times: 2, rect: [0, 2380, 1200, 200], clickable: false, visible: true }]);
 	assert.deepStrictEqual(asked, ["device.version", "device.dump.ui"]);
 	assert.deepStrictEqual(state().calls, [`-s ${DEV} shell dumpsys window displays; dumpsys accessibility`, `-s ${DEV} shell dumpsys window displays; dumpsys accessibility; dumpsys input`], "one reading, nothing else");
 	ok("guard_probe.js: one reading through the servers that are there; adb and mobilecli are not run; no texts printed");

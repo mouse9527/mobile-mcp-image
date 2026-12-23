@@ -15,7 +15,8 @@
 //   - which TREE is the focused window: `dumpsys accessibility` prints the very list mobilecli walks (AccessibilityWindowManager
 //     getWindowListLocked), in the same order, with ids and the focused one marked. As many trees as windows in it = none was
 //     left out, so tree n is window n. Position and size never decide that
-//   - texts an app can choose (window titles) are never taken for the app's identity: the package comes from the ActivityRecord
+//   - texts an app can choose (window titles) are never taken for the page's identity: app and activity come from Android's
+//     ActivityRecord
 //   - parent / child is real nesting. An ancestor of the target is its container, never something lying over it
 //   - siblings are sorted by POSITION, not by what is in front (ViewGroup.ChildListForAccessibility), and mobilecli does not
 //     pass on the drawing order. So an element of the same window that covers the point without being related to the target
@@ -70,9 +71,11 @@ async function focusedWindow(device, via, touch) {
 		if (found.size || Date.now() >= until) {
 			const [window, record] = found.size === 1 ? [...found][0] : [null, ""]; // two displays with a focus each: not known which one counts
 			const m = window && window.match(/^Window\{\S+ u\d+ ([\w.]+)\/([\w.$]+)\}$/);
-			const owner = record.match(/^ActivityRecord\{\S+ u\d+ ([\w.]+)\//);
-			const known = m && owner && owner[1] === m[1]; // the window's name alone is a title, which any app can set
-			const app = { package: known ? m[1] : null, activity: known ? fullName(m[1], m[2]) : null, window };
+			const a = record.match(/^ActivityRecord\{\S+ u\d+ ([\w.]+)\/([\w.$]+)[ }]/);
+			// The window's name alone is a title, which the app can set, and which may still name an earlier page. Unless it does, both
+			// are the component the activity was started as, aliases included (Activity.attach, ActivityRecord.toString)
+			const known = m && a && a[1] === m[1] && fullName(a[1], a[2]) === fullName(m[1], m[2]);
+			const app = { package: known ? a[1] : null, activity: known ? fullName(a[1], a[2]) : null, window };
 			return { app, listed: readWindows(r.out), ...(touch ? touchWindows(r.out, window) : {}) };
 		}
 		await sleep(200);
@@ -187,7 +190,7 @@ const centre = ({ rect: [x, y, w, h] }) => [x + Math.floor(w / 2), y + Math.floo
 
 function checkPage(snap, expect) {
 	const { app, stable, page, elements } = snap;
-	if (!app.package) return ["focus_not_app", `当前有焦点的不是 App 页面：${app.window || "没有窗口有焦点"}`];
+	if (!app.package) return ["focus_not_app", `有焦点的窗口不是 App 页面，或名字和系统的 Activity 记录对不上：${app.window || "没有窗口有焦点"}`];
 	if (!stable) return ["screen_changing", "读界面的过程中窗口或焦点换了"];
 	if (app.package !== expect.app) return ["app_changed", `前台是 ${app.package}`];
 	if (app.activity !== fullName(expect.app, expect.activity)) return ["page_changed", `当前页面是 ${app.activity}`];
