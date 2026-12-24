@@ -16,7 +16,8 @@ the network (below). Another one is another file in `devices/` with the same few
 
 **There is no protection against wrong taps.** What the model says is done. If the picture did not change after an action, the
 model is told so with the next picture, nothing more (`lib/compare.js`). When the model says "done", it is asked once more, in a
-new session with a new picture, whether that is so; only the second "done" ends the task. There is a stop, and limits on steps, time and
+new session with a new picture, whether that is so; only a second "done" with the same numbers ends the task. What it was to read
+is in `reason`. There is a stop, and limits on steps, time and
 cost.
 
 ## Run

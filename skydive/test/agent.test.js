@@ -1,5 +1,5 @@
 // The loop alone, on a device that exists only here: a white picture with a black square that a tap makes slide to another
-// place, the way a phone opens a page. Only the model is fake otherwise.
+// place, the way a phone opens a page, while a small icon in the corner goes on rolling for a while. Only the model is fake otherwise.
 "use strict";
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
@@ -13,8 +13,9 @@ const { gray } = require("../lib/compare.js");
 const { FakeModel } = require("./fake-model.js");
 
 const W = 540, H = 1200, STEPS = 12;
-const draw = (x) => execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=white:s=${W}x${H},drawbox=x=${x}:y=100:w=60:h=60:c=black:t=fill`, "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"]);
+const draw = (x, icon = 0) => execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=white:s=${W}x${H},drawbox=x=${x}:y=100:w=60:h=60:c=black:t=fill,drawbox=x=90:y=${20 + icon}:w=15:h=15:c=black:t=fill`, "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"]);
 const slide = Array.from({ length: STEPS + 1 }, (_, i) => draw(400 - 30 * i)); // from x = 400 to 40
+const rolling = [2, 4, 6, 8].map((y) => draw(40, y));
 const model = new FakeModel();
 let url;
 before(async () => { url = await model.serve(); });
@@ -26,6 +27,8 @@ class Phone {
 	latestFrame() {
 		const p = this.t0 === null ? 0 : Math.min(1, Math.max(0, (Date.now() - this.t0 - 400) / 900));
 		const i = this.restless ? Math.floor(Date.now() / 100) % STEPS : Math.round(p * STEPS);
+		const over = this.t0 === null ? 0 : Date.now() - this.t0 - 1300; // the icon rolls for 0.6 s after the slide
+		if (!this.restless && over > 0 && over < 600) return { jpeg: rolling[Math.floor(over / 150)], width: W, height: H, at: Date.now() };
 		return { jpeg: slide[i], width: W, height: H, at: Date.now() };
 	}
 	async tap(x) { this.taps.push(x); if (x < W / 2 && this.t0 === null) this.t0 = Date.now(); }
@@ -45,12 +48,13 @@ test("the model gets the picture after a slide, not one out of the middle; a tap
 	const { end, pictures, steps } = await run([hit, miss, miss, done, done]);
 	assert.equal(end.status, "done");
 	assert.ok(pictures[0].equals(slide[0]));
-	assert.ok(pictures[1].equals(slide[STEPS]), "at rest");
+	assert.ok([slide[STEPS], ...rolling].some((p) => pictures[1].equals(p)), "the page is at rest");
 	assert.match(model.texts[1], /^上一步已执行。/);
 	assert.match(model.texts[2], /^上一步点了 \(800,100\)，画面没有变化。/);
 	assert.match(model.texts[3], /已经连续 2 次/);
 	assert.deepEqual(steps.map((r) => r.unchanged), [undefined, undefined, 1, 2, undefined]);
-	assert.ok(steps[2].total_ms < 1600, `nothing moves, no longer wait: ${steps[2].total_ms} ms`);
+	assert.ok(steps[1].wait_ms + steps[1].frame_ms < 1750, `the slide ends after 1.3 s, 0.25 s later it is clear: ${steps[1].wait_ms + steps[1].frame_ms} ms`);
+	assert.ok(steps[2].total_ms < 1300, `nothing moves, no longer wait: ${steps[2].total_ms} ms`);
 });
 
 test("a screen that never rests does not stop the loop", async () => {
@@ -71,6 +75,18 @@ test("done too early: asked again in a new session, and it goes on", async () =>
 test("really done: one more question, then it ends", async () => {
 	const { end, steps } = await run([hit, done, done]);
 	assert.deepEqual([end.status, end.reason, steps.length, model.asked], ["done", "方块在左边", 3, 3]);
+});
+
+test("what was read is in the result; a wrong reading does not get through", async () => {
+	const say = (summary) => ({ name: "done", args: { summary } });
+	const right = await run([hit, say("明天 3~9℃"), say("明天最高 9℃，最低 3℃")]);
+	assert.deepEqual([right.end.status, right.end.reason, model.asked], ["done", "明天最高 9℃，最低 3℃", 3]);
+	assert.equal(right.steps.at(-1).action.summary, right.end.reason);
+	assert.match(model.texts[2], /结果是「明天 3~9℃」。请核对/);
+	const wrong = await run([hit, say("已用 218 GB"), say("已用 128 GB"), say("已用 128 GB")]);
+	assert.deepEqual([wrong.end.status, wrong.end.reason, model.asked], ["done", "已用 128 GB", 4]);
+	const never = await run([hit, say("1"), say("2"), say("3"), say("4"), say("5")]);
+	assert.deepEqual([never.end.status, model.asked], ["gave_up", 5]);
 });
 
 test("an answer without an action is kept in the record", async () => {

@@ -7,10 +7,10 @@ const tool = (name, description, properties) => ({ type: "function", name, descr
 
 const tools = (keys) => [
 	tool("tap", "点一下", { point: point("点哪里"), target }),
-	tool("swipe", "手指按住从一点滑到另一点，内容跟着手指走；看下面的内容就从下往上滑", { from: point("起点"), to: point("终点") }),
+	tool("swipe", "手指按住从一点滑到另一点，内容正好移动这么远；看下面的内容就从下往上滑", { from: point("起点"), to: point("终点") }),
 	tool("type", "在已经点中的输入框里输入文字", { text: { type: "string" } }),
 	tool("key", "按一个键", { name: { type: "string", enum: keys } }),
-	tool("done", "任务完成", { summary: { type: "string", description: "结果，包括任务要求读出的内容" } }),
+	tool("done", "任务完成", { summary: { type: "string", description: "结果。任务要你说出什么，就照画面写出来，数字和单位写全；不写操作过程" } }),
 	tool("give_up", "无法继续", { reason: { type: "string" } }),
 ];
 
@@ -28,7 +28,7 @@ function effect(action, still) {
 }
 
 // after "done", with a new session and a new picture
-const CHECK = "前面的步骤报告任务已完成，请核对。先看清最新画面是什么页面，再对照任务：如果已经停在任务要求的最后状态，调用 done；如果不是，就接着做没做成的那一步。";
+const check = (summary) => `前面的步骤报告任务已完成，结果是「${summary}」。请核对：先看清最新画面是什么页面、上面写着什么，再对照任务。没有停在任务要求的最后状态，或画面上看不到任务要的内容，就接着做没做成的那一步；做完了就调用 done：结果和画面一致就照抄，不一致就按画面写。`;
 
 const isPoint = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
@@ -51,4 +51,4 @@ function parseCall(calls, keys) {
 	}
 }
 
-module.exports = { tools, instructions, parseCall, effect, CHECK };
+module.exports = { tools, instructions, parseCall, effect, check };

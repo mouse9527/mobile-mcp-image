@@ -146,13 +146,13 @@ class Device {
 		p.stdout.on("data", (d) => {
 			buf = Buffer.concat([buf, d]);
 			for (let end; (end = buf.indexOf("ffd9", 0, "hex")) >= 0; buf = buf.subarray(end + 2)) {
-				if (p === this.decoder) Object.assign(this, { jpeg: Buffer.from(buf.subarray(0, end + 2)), width, height });
+				if (p === this.decoder) Object.assign(this, { jpeg: Buffer.from(buf.subarray(0, end + 2)), width, height, since: Date.now() });
 			}
 		});
 	}
 
 	// the phone sends a picture only when something changes: while the stream is up, the last one is what the screen shows now
-	latestFrame() { return this.alive && this.jpeg ? { jpeg: this.jpeg, width: this.width, height: this.height, at: Date.now() } : null; }
+	latestFrame() { return this.alive && this.jpeg ? { jpeg: this.jpeg, width: this.width, height: this.height, at: Date.now(), since: this.since } : null; }
 
 	send(size, fill) {
 		const b = Buffer.alloc(size);
@@ -176,6 +176,7 @@ class Device {
 		this.touch(1, { x, y });
 	}
 
+	// the finger rests before it is lifted: otherwise a list runs on by itself for 2 to 3 s
 	async swipe(from, to, ms) {
 		const n = Math.ceil(ms / 15);
 		this.touch(0, from);
@@ -183,6 +184,7 @@ class Device {
 			await sleep(ms / n);
 			this.touch(2, { x: Math.round(from.x + ((to.x - from.x) * i) / n), y: Math.round(from.y + ((to.y - from.y) * i) / n) });
 		}
+		await sleep(100);
 		this.touch(1, to);
 	}
 

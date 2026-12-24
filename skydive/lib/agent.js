@@ -2,19 +2,22 @@
 //
 // A device is anything with
 //   keys                            names key() understands
-//   latestFrame()                   {jpeg, width, height, at} the newest picture of a running stream (at: ms), or null
+//   latestFrame()                   {jpeg, width, height, at, since} the newest picture of a running stream, or null. at: when the
+//                                   screen looked like that (ms); since: when it began to, if the device knows
 //   tap(x, y)  swipe(from, to, ms)  type(text)  key(name)      in pixels of that picture
 // server.js also needs start(), stop() (connect and leave, around every task) and record(file)
 "use strict";
 const { Halt, StopControl } = require("./stop.js");
 const { RealtimeSession, ModelDown } = require("./model.js");
-const { tools, instructions, parseCall, effect, CHECK } = require("./prompt.js");
+const { tools, instructions, parseCall, effect, check } = require("./prompt.js");
 const { gray, same } = require("./compare.js");
 
 const TURNS_PER_SESSION = 20; // as far as one session was ever tested
 const SETTLE_MS = 700; // after an action, before the next picture
-const STEADY_MS = 250; // the picture has to be the same as this long before: what is sliding in is not where it will be
-const MOVING_MS = 2000; // but what never stops moving is taken as it is after so much more
+const STEADY_MS = 250; // the picture has to stay the same this long: what is sliding in is not where it will be
+const STEADY_SHARE = 0.002; // of the picture may still differ: icons that roll in a corner. A page that moves by a few pixels is far more
+const MOVING_MS = 2000; // what never stops moving is taken as it is after so much more
+const POLL_MS = 100;
 const FRAME_GAP_MS = 1100; // pictures closer than 1 s apart are dropped by the API
 const FRAME_TIMEOUT_MS = 10000;
 const MODEL_TIMEOUT_MS = 20000;
@@ -22,12 +25,16 @@ const MAX_IMAGE_B64 = 226000; // larger ones made the API close the connection
 const BACKOFF_MS = [1000, 2000, 4000]; // reconnects in a row
 const BAD_ANSWERS = 3; // unusable answers in a row
 const SWIPE_MS = 300;
+const MAX_CHECKS = 3; // of one "done"
+
+// what can be compared in two sentences that say the same: "3~9 度" and "最高 9，最低 3" -> "3,9"
+const numbers = (s) => [...new Set(s.match(/(?<![\d.])-?\d+(?:\.\d+)?/g))].sort().join();
 
 class Agent {
 	// model: {url, key, model}; onStep(record) after every step
 	constructor({ device, model, budget, goal, maxSteps, maxMs, onStep }) {
 		Object.assign(this, { device, model, budget, goal, maxSteps, onStep, stop: new StopControl(maxMs), session: null, acted: 0, history: [], bad: 0,
-			note: "", did: null, before: null, still: 0, claimed: false }); // did: the action just carried out; before: the picture before it; still: actions in a row without a change
+			note: "", did: null, before: null, still: 0, claimed: null, checks: 0 }); // did: the action just carried out; before: the picture before it; still: actions in a row without a change; claimed: the result when it said "done"
 	}
 
 	dropSession() {
@@ -35,31 +42,23 @@ class Agent {
 		this.session = null;
 	}
 
-	// the first picture taken from now on
-	async frame() {
-		const since = Date.now();
-		for (;;) {
-			const f = this.device.latestFrame();
-			if (f && f.at >= since) return f;
-			if (Date.now() - since > FRAME_TIMEOUT_MS) throw new Halt("error", "no picture from the device");
-			await this.stop.sleep(20);
-		}
-	}
-
-	// the first picture from `due` on in which nothing moves
+	// the first picture from `due` on in which nothing has moved for STEADY_MS
 	async steady(due, lap) {
-		const { stop } = this, until = Math.max(due, Date.now()) + MOVING_MS;
+		const { stop, device } = this, start = Math.max(due, Date.now());
 		await stop.sleep(due - STEADY_MS - Date.now());
-		let frame = this.device.latestFrame() || await this.frame();
-		let seen = await stop.race(gray(frame.jpeg));
-		await stop.sleep(due - Date.now());
-		lap("wait_ms");
-		for (;;) {
-			await stop.sleep(frame.at + STEADY_MS - Date.now());
-			const next = await this.frame();
-			const now = next.jpeg === frame.jpeg ? seen : await stop.race(gray(next.jpeg));
-			if (same(seen, now) || Date.now() > until) return { frame: next, seen: now };
-			[frame, seen] = [next, now];
+		let frame = null, seen = null, rest = null; // rest: the picture that everything since then was the same as, and since when
+		for (let waited = false; ;) {
+			const f = device.latestFrame();
+			if (f && (!frame || f.jpeg !== frame.jpeg)) {
+				seen = await stop.race(gray(f.jpeg));
+				if (!rest || !same(rest.seen, seen, STEADY_SHARE)) rest = { seen, since: f.since || f.at };
+			}
+			frame = f || frame;
+			const now = Date.now();
+			if (!waited && now >= due) { waited = true; lap("wait_ms"); }
+			if (waited && f && f.at >= due && (now - rest.since >= STEADY_MS || now > start + MOVING_MS)) return { frame, seen };
+			if (now > start + FRAME_TIMEOUT_MS) throw new Halt("error", "no picture from the device");
+			await stop.sleep(waited ? POLL_MS / 2 : Math.min(POLL_MS, due - now));
 		}
 	}
 
@@ -131,19 +130,20 @@ class Agent {
 			if (!action) {
 				rec.invalid = why;
 				if (++this.bad >= BAD_ANSWERS) throw new Halt("error", `model: unusable answers (${why})`);
-				this.note = `上一步没有执行：${why}。${this.claimed ? CHECK : ""}`;
+				this.note = `上一步没有执行：${why}。${this.claimed !== null ? check(this.claimed) : ""}`;
 				return;
 			}
 			this.bad = 0;
 			rec.action = action;
-			// "done" has to be said twice: the second time in a new session, which has not talked itself into it, on a new picture
+			// "done" has to be said twice with the same numbers: the second time in a new session, which has not talked itself into it
 			if (action.name === "done") {
-				if (this.claimed) throw new Halt("done", action.summary);
+				if (this.claimed !== null && numbers(this.claimed) === numbers(action.summary)) throw new Halt("done", action.summary);
+				if (++this.checks > MAX_CHECKS) throw new Halt("gave_up", `核对了几次，结果都对不上：${this.claimed} / ${action.summary}`);
 				this.dropSession();
-				Object.assign(this, { claimed: true, note: CHECK });
+				Object.assign(this, { claimed: action.summary, note: check(action.summary) });
 				return;
 			}
-			this.claimed = false;
+			Object.assign(this, { claimed: null, checks: 0 });
 			if (action.name === "give_up") throw new Halt("gave_up", action.reason);
 			this.stop.check();
 			from = performance.now();
