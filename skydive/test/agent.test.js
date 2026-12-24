@@ -66,9 +66,9 @@ test("a screen that never rests does not stop the loop", async () => {
 test("done too early: asked again in a new session, and it goes on", async () => {
 	const { end, steps, phone } = await run([miss, done, hit, done, done]);
 	assert.deepEqual([end.status, steps.length, model.asked, phone.taps.length], ["done", 5, 5, 2]);
-	assert.match(model.texts[2], /报告任务已完成，请核对/);
+	assert.match(model.texts[2], /报告任务已完成，结果是「方块在左边」。请核对/);
 	assert.doesNotMatch(model.texts[3], /核对/);
-	assert.match(model.texts[4], /报告任务已完成，请核对/);
+	assert.match(model.texts[4], /报告任务已完成，结果是「方块在左边」。请核对/);
 	assert.equal(model.sessions, 3);
 });
 
