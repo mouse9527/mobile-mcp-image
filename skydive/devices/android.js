@@ -34,7 +34,7 @@ class Device {
 		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 		fs.writeFileSync(path.join(dir, "adbkey"), fs.readFileSync(process.env.ADB_KEY), { mode: 0o600 });
 		fs.rmSync(path.join(dir, "adbkey.pub"), { force: true }); // of another key; adb works it out
-		this.keys = Object.keys(KEYS);
+		this.keys = Object.keys(KEYS).filter((k) => k !== "volume_down"); // volume_up, in case the lock comes up later
 	}
 
 	async adb(...args) { return (await execFile("adb", ["-s", this.address, ...args.map(String)], { timeout: 20000 })).stdout.trim(); }
@@ -66,7 +66,7 @@ class Device {
 		await sleep(100);
 		await this.key("volume_down");
 		await sleep(500);
-		await this.restoreVolume(); // up and down is one less than before if it was at its highest
+		await this.restoreVolume();
 		await sleep(BAR_MS);
 		await this.key("home");
 		await sleep(1000);
@@ -88,9 +88,16 @@ class Device {
 		return v;
 	}
 
+	// One up and one down is often one less than before: the first key only shows the bar, or it was at its highest. Back with the
+	// keys, one by one: "cmd media_session volume --set" is refused without a word
 	async restoreVolume() {
-		const now = await this.volumes();
-		for (const [i, v] of this.volume.entries()) if (v !== now[i]) await this.adb("shell", "cmd", "media_session", "volume", "--stream", STREAMS[i], "--set", v);
+		for (let i = 0; i < 20; i++) {
+			const now = await this.volumes(), k = now.findIndex((v, s) => v !== this.volume[s]);
+			if (k < 0) return;
+			await this.key(now[k] < this.volume[k] ? "volume_up" : "volume_down");
+			await sleep(300);
+		}
+		throw new Error("the volume could not be put back");
 	}
 
 	// the tunnel accepts connections before the server does: the first byte tells that it is really there
