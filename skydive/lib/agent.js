@@ -48,7 +48,7 @@ class Agent {
 
 	// the first picture from `due` on in which nothing moves
 	async steady(due, lap) {
-		const { stop } = this;
+		const { stop } = this, until = Math.max(due, Date.now()) + MOVING_MS;
 		await stop.sleep(due - STEADY_MS - Date.now());
 		let frame = this.device.latestFrame() || await this.frame();
 		let seen = await stop.race(gray(frame.jpeg));
@@ -58,7 +58,7 @@ class Agent {
 			await stop.sleep(frame.at + STEADY_MS - Date.now());
 			const next = await this.frame();
 			const now = next.jpeg === frame.jpeg ? seen : await stop.race(gray(next.jpeg));
-			if (same(seen, now) || Date.now() > due + MOVING_MS) return { frame: next, seen: now };
+			if (same(seen, now) || Date.now() > until) return { frame: next, seen: now };
 			[frame, seen] = [next, now];
 		}
 	}
@@ -131,7 +131,7 @@ class Agent {
 			if (!action) {
 				rec.invalid = why;
 				if (++this.bad >= BAD_ANSWERS) throw new Halt("error", `model: unusable answers (${why})`);
-				this.note = `上一步没有执行：${why}。`;
+				this.note = `上一步没有执行：${why}。${this.claimed ? CHECK : ""}`;
 				return;
 			}
 			this.bad = 0;
