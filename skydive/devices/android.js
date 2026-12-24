@@ -3,7 +3,7 @@
 //   ANDROID_ADDRESS   host:port of the phone's adb
 //   ADB_KEY           file with the adb key that the phone trusts. It is copied to $HOME/.android, where adb wants it. Without it
 //                     nothing starts: adb would make a new key, and the phone would ask its owner about it
-// Nothing is installed and no setting is changed. One file is pushed to /data/local/tmp, and scrcpy deletes it as soon as it runs.
+// Nothing is installed and no setting is changed; the volume keys are pressed, and the volume is put back. One file is pushed to /data/local/tmp, and scrcpy deletes it as soon as it runs.
 // Other adb connections to the phone are left alone.
 "use strict";
 const fs = require("node:fs");
@@ -12,11 +12,17 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const execFile = require("node:util").promisify(require("node:child_process").execFile);
+const { gray } = require("../lib/compare.js");
 
 const SERVER = "/opt/scrcpy-server", VERSION = "5.2"; // have to match
 const REMOTE = "/data/local/tmp/skydive-scrcpy.jar";
 const MAX_SIZE = 1184; // long side of the picture
-const KEYS = { back: 4, home: 3, enter: 66, backspace: 67 };
+const KEYS = { back: 4, home: 3, enter: 66, backspace: 67, volume_up: 24, volume_down: 25 };
+// Xiaomi phones with something over the sensor at the top lock the touch screen ("防误触模式") until volume up is pressed. On a
+// recording of that, the notice began 1.9 s after the screen was lit and covered it at 2.3 s; a key pressed before is lost
+const POCKET_MS = 4000;
+const BAR_MS = 4000; // the volume bar goes away by itself after 3 s
+const STREAMS = [0, 1, 2, 3, 4, 5]; // call, system, ring, music, alarm, notification: which one the keys change is up to the phone
 const FLUSH = Buffer.from([0, 0, 0, 1, 9, 0xf0]); // an access unit delimiter: without it the decoder keeps a picture until the next one
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -53,8 +59,38 @@ class Device {
 		this.video.on("close", () => { this.alive = false; });
 		this.read();
 		await this.adb("shell", "wm", "dismiss-keyguard"); // only one that asks for nothing
+		await this.lit();
+		await sleep(POCKET_MS);
+		this.volume = await this.volumes();
+		await this.key("volume_up");
+		await sleep(100);
+		await this.key("volume_down");
+		await sleep(500);
+		await this.restoreVolume(); // up and down is one less than before if it was at its highest
+		await sleep(BAR_MS);
 		await this.key("home");
 		await sleep(1000);
+	}
+
+	// the screen is black for a second or more after it was told to wake
+	async lit() {
+		for (let i = 0; i < 50; i++) {
+			if (this.jpeg && (await gray(this.jpeg)).some((v) => v > 64)) return;
+			await sleep(200);
+		}
+		throw new Error("the screen did not turn on");
+	}
+
+	async volumes() {
+		const said = await this.adb("shell", STREAMS.map((s) => `cmd media_session volume --stream ${s} --get`).join("; "));
+		const v = [...said.matchAll(/volume is (\d+)/g)].map((m) => Number(m[1]));
+		if (v.length !== STREAMS.length) throw new Error("the volume cannot be read, so it could not be put back");
+		return v;
+	}
+
+	async restoreVolume() {
+		const now = await this.volumes();
+		for (const [i, v] of this.volume.entries()) if (v !== now[i]) await this.adb("shell", "cmd", "media_session", "volume", "--stream", STREAMS[i], "--set", v);
 	}
 
 	// the tunnel accepts connections before the server does: the first byte tells that it is really there
@@ -166,6 +202,7 @@ class Device {
 
 	// closing the connections ends scrcpy on the phone
 	async stop() {
+		if (this.volume) await this.restoreVolume().catch((e) => console.error(`volume not put back: ${e.message}`)); // the model may have pressed the keys
 		this.alive = false;
 		for (const s of [this.video, this.control]) if (s) s.destroy();
 		if (this.server) {
@@ -175,7 +212,7 @@ class Device {
 		if (this.decoder) this.decoder.kill("SIGKILL");
 		if (this.port) await this.adb("forward", "--remove", `tcp:${this.port}`).catch(() => {});
 		await execFile("adb", ["disconnect", this.address], { timeout: 10000 }).catch(() => {});
-		Object.assign(this, { video: null, control: null, server: null, decoder: null, port: null });
+		Object.assign(this, { video: null, control: null, server: null, decoder: null, port: null, volume: null });
 	}
 }
 

@@ -56,6 +56,9 @@ docker run --rm --init --name skydive -e DEVICE=android -e ANDROID_ADDRESS=<phon
   after a stop too. Other adb connections to the phone go on. A lock screen that asks for a code has to be opened by hand.
 - **Nothing is installed, no setting is changed.** One file goes to `/data/local/tmp`; scrcpy deletes it as soon as it has started,
   and its processes end with the connection. Text that is not ASCII goes through the phone's clipboard and replaces what was there.
+- **Volume up and down are pressed once at the start**, 4 s after the screen is lit: Xiaomi phones lock the touch screen when
+  something covers the sensor at the top, and volume up ends that. The volume is put back then and at the end. It takes about 12 s
+  until the first picture goes to the model. If the lock comes later, the model can press `volume_up` itself.
 - The key has to be one the phone already trusts (debugging allowed for it). Xiaomi phones also need "USB debugging (Security
   settings)" for taps.
 - The recording shows everything that is on the screen.

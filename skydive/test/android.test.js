@@ -47,6 +47,45 @@ test("without the key nothing starts", () => {
 	assert.match(stderr, /ENOENT/);
 });
 
+// volume of all streams; what the keys did, in order; is the bar on the screen?
+const volumes = () => [0, 1, 2, 3, 4, 5].map((s) => Number(/volume is (\d+)/.exec(adb("shell", "cmd", "media_session", "volume", "--stream", String(s), "--get"))[1]));
+const presses = () => [...adb("shell", "dumpsys", "audio").matchAll(/adjust\w*Volume\([^)]*?(ADJUST_RAISE|ADJUST_LOWER)/g)].map((m) => m[1].slice(7));
+const bar = () => /VolumeDialog/.test(adb("shell", "dumpsys", "window", "visible"));
+
+test("start: screen on, volume up, volume down; the volume is as before, also at its highest; no volume bar in the first picture", async () => {
+	link();
+	const top = Number(/\.\.(\d+)\]/.exec(adb("shell", "cmd", "media_session", "volume", "--stream", "3", "--get"))[1]);
+	for (const [name, level] of [["middle", 7], ["highest", top]]) {
+		link();
+		adb("shell", "cmd", "media_session", "volume", "--stream", "3", "--set", String(level));
+		adb("shell", "input", "keyevent", "KEYCODE_SLEEP");
+		await sleep(3000);
+		const before = volumes(), old = presses().length, t0 = Date.now(), d = new Device();
+		assert.equal(before[3], level);
+		try {
+			await d.start();
+			const shown = bar();
+			keep(`start/${name}.jpg`, d.latestFrame().jpeg);
+			const pressed = presses().slice(old), after = volumes();
+			console.log(`${name}: ready after ${Date.now() - t0} ms, keys ${pressed}, volume ${before} -> ${after}, bar: ${shown}`);
+			assert.deepEqual(pressed, ["RAISE", "LOWER"]);
+			assert.deepEqual(after, before);
+			assert.equal(shown, false);
+			// the same check does see a bar, and what the model does to the volume is undone as well
+			await d.key("volume_down");
+			await sleep(500);
+			const t1 = Date.now();
+			assert.equal(bar(), true);
+			keep(`start/${name}-bar.jpg`, d.latestFrame().jpeg);
+			while (bar()) await sleep(100);
+			console.log(`bar gone after ${Date.now() - t1 + 500} ms`);
+			assert.notDeepEqual(volumes(), before);
+		} finally { await d.stop(); }
+		link();
+		assert.deepEqual(volumes(), before);
+	}
+});
+
 test("device: connects, streams, taps; text arrives, Chinese too", async () => {
 	const d = new Device();
 	const t0 = Date.now();
