@@ -17,7 +17,8 @@ the network (below). Another one is another file in `devices/` with the same few
 **There is no protection against wrong taps.** What the model says is done. If the picture did not change after an action, the
 model is told so with the next picture, nothing more (`lib/compare.js`). When the model says "done", it is asked once more, in a
 new session with a new picture, whether that is so; only a second "done" with the same numbers ends the task. What it was to read
-is in `reason`. There is a stop, and limits on steps, time and
+is in `reason`. An answer that is only words is asked for again more plainly, then in new sessions; after four in a row the task
+ends as `gave_up`. There is a stop, and limits on steps, time and
 cost.
 
 ## Run
@@ -54,12 +55,12 @@ docker run --rm --init --name skydive -e DEVICE=android -e ANDROID_ADDRESS=<phon
   -e REALTIME_URL=… -e REALTIME_KEY=… -v "$PWD/out:/work" --entrypoint node skydive server.js
 ```
 
-- **Connected only while a task runs.** It starts with waking the screen and the home screen, and ends with the connection closed,
+- **Connected only while a task runs.** It starts with waking the screen and the first page of the home screen, and ends with the connection closed,
   after a stop too. Other adb connections to the phone go on. A lock screen that asks for a code has to be opened by hand.
 - **Nothing is installed, no setting is changed.** One file goes to `/data/local/tmp`; scrcpy deletes it as soon as it has started,
   and its processes end with the connection. Text that is not ASCII goes through the phone's clipboard and replaces what was there.
 - **Volume up and down are pressed once at the start**, 4 s after the screen is lit: Xiaomi phones lock the touch screen when
-  something covers the sensor at the top, and volume up ends that. The volume is put back then and at the end. It takes about 12 s
+  something covers the sensor at the top, and volume up ends that. The volume is put back then and at the end. It takes about 13 s
   until the first picture goes to the model. If the lock comes later, the model can press `volume_up` itself.
 - The key has to be one the phone already trusts (debugging allowed for it). Xiaomi phones also need "USB debugging (Security
   settings)" for taps.

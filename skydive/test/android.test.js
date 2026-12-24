@@ -201,3 +201,43 @@ test("stop: in the middle of a task, and the phone is left alone", async () => {
 		gone();
 	} finally { await s.close(); }
 });
+
+test("start: from another page of the home screen, and from an app opened there, to the first page", async () => {
+	const d = new Device(), at = (e) => ({ x: Math.round((e.x * d.width) / 1000), y: Math.round((e.y * d.height) / 1000) });
+	const icon = () => texts().find((e) => e.text === "图库");
+	const settings = async () => { adb("shell", "am", "start", "-W", "-a", "android.settings.SETTINGS"); await sleep(2000); };
+	const home = () => /launcher/.test(front());
+	try {
+		await d.start();
+		// a second page: carry an icon of the first one over the right edge
+		const from = at(icon()), middle = { x: d.width / 2, y: d.height / 2 }, edge = { x: d.width - 3, y: d.height / 2 };
+		const move = async (a, b) => { for (let i = 1; i <= 20; i++) { d.touch(2, { x: Math.round(a.x + ((b.x - a.x) * i) / 20), y: Math.round(a.y + ((b.y - a.y) * i) / 20) }); await sleep(20); } };
+		d.touch(0, from);
+		await sleep(1500);
+		await move(from, middle);
+		await move(middle, edge);
+		await sleep(2500);
+		await move(edge, middle);
+		await sleep(800);
+		d.touch(1, middle);
+		await sleep(2000);
+		keep("home/1-second-page.jpg", d.latestFrame().jpeg);
+		assert.ok(home() && icon(), "the icon is on the page that is shown");
+		await settings();
+		await d.key("home");
+		await sleep(2500);
+		keep("home/2-home-once.jpg", d.latestFrame().jpeg);
+		assert.ok(home() && icon(), "once is not enough: this is the second page again");
+	} finally { await d.stop(); }
+	link();
+	for (const [name, before] of [["from-app", settings], ["from-page", async () => { await d.swipe({ x: d.width * 0.8, y: d.height / 2 }, { x: d.width * 0.1, y: d.height / 2 }, 300); await sleep(1500); }]]) {
+		if (name === "from-page") { await d.start(); await before(); assert.ok(icon(), "on the second page"); await d.stop(); link(); } else await before();
+		try {
+			await d.start();
+			keep(`home/3-${name}.jpg`, d.latestFrame().jpeg);
+			assert.ok(home() && !icon(), `${name}: the first page`);
+			assert.ok(texts().length > 0);
+		} finally { await d.stop(); }
+		link();
+	}
+});

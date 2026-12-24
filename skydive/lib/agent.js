@@ -9,7 +9,7 @@
 "use strict";
 const { Halt, StopControl } = require("./stop.js");
 const { RealtimeSession, ModelDown } = require("./model.js");
-const { tools, instructions, parseCall, effect, check } = require("./prompt.js");
+const { tools, instructions, parseCall, effect, check, retry } = require("./prompt.js");
 const { gray, same } = require("./compare.js");
 
 const TURNS_PER_SESSION = 20; // as far as one session was ever tested
@@ -23,7 +23,7 @@ const FRAME_TIMEOUT_MS = 10000;
 const MODEL_TIMEOUT_MS = 20000;
 const MAX_IMAGE_B64 = 226000; // larger ones made the API close the connection
 const BACKOFF_MS = [1000, 2000, 4000]; // reconnects in a row
-const BAD_ANSWERS = 3; // unusable answers in a row
+const BAD_ANSWERS = 4; // answers in a row that are not an action
 const SWIPE_MS = 300;
 const MAX_CHECKS = 3; // of one "done"
 
@@ -129,8 +129,10 @@ class Agent {
 			const { action, why } = parseCall(calls, this.device.keys);
 			if (!action) {
 				rec.invalid = why;
-				if (++this.bad >= BAD_ANSWERS) throw new Halt("error", `model: unusable answers (${why})`);
-				this.note = `上一步没有执行：${why}。${this.claimed !== null ? check(this.claimed) : ""}`;
+				if (++this.bad >= BAD_ANSWERS) throw new Halt("gave_up", `模型连续 ${this.bad} 次没有给出能执行的动作（${why}）${rec.said ? `，最后说的是「${rec.said}」` : ""}`);
+				// said plainly once; if that does not help, a new session: this one goes on repeating itself
+				if (this.bad > 1) this.dropSession();
+				this.note = `${retry(why, rec.said)}${this.claimed !== null ? check(this.claimed) : ""}`;
 				return;
 			}
 			this.bad = 0;

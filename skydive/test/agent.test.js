@@ -39,7 +39,7 @@ async function run(script, { phone = new Phone(), ...options } = {}) {
 	const budget = new Budget({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agent-")), "ledger.jsonl"), maxCny: 5 });
 	const end = await new Agent({ device: phone, model: { url, key: "test", model: "fake" }, budget, goal: "把方块移到左边", maxSteps: 20, maxMs: 60000, onStep: (r) => steps.push(r), ...options }).run();
 	console.log(JSON.stringify({ end, texts: model.texts, steps }));
-	return { end, pictures, steps, phone };
+	return { end, pictures, steps, phone, cost: budget.total() };
 }
 const hit = { name: "tap", args: { point: [200, 100], target: "方块" } }, miss = { name: "tap", args: { point: [800, 100], target: "空白处" } };
 const done = { name: "done", args: { summary: "方块在左边" } };
@@ -93,6 +93,24 @@ test("an answer without an action is kept in the record", async () => {
 	const { end, steps } = await run([{ text: "已经好了" }, done, done]);
 	assert.equal(end.status, "done");
 	assert.deepEqual([steps[0].invalid, steps[0].said], ["没有调用工具", "已经好了"]);
+});
+
+test("only words: said more plainly, then a new session, and it goes on from there", async () => {
+	const words = { text: "点击“方块”。" };
+	const { end, steps, phone } = await run([miss, words, words, hit, done, done]);
+	assert.deepEqual([end.status, steps.length, phone.taps.length, model.asked], ["done", 6, 2, 6]);
+	assert.match(model.texts[2], /只说「点击“方块”。」没有任何效果。现在看最新画面，直接调用工具/);
+	assert.match(model.texts[3], /直接调用工具/);
+	assert.equal(model.sessions, 3, "the second is for the question after two answers in words, the third checks done");
+	assert.match(model.prompts[1], /已经做过的[^]*空白处/, "the new session knows what was done");
+});
+
+test("only words, always: it ends, says so, and every question is paid for", async () => {
+	const { end, steps, phone, cost } = await run(Array(10).fill({ text: "点击“方块”。" }));
+	assert.deepEqual([end.status, steps.length, model.asked, model.sessions, phone.taps.length], ["gave_up", 4, 4, 3, 0]);
+	assert.match(end.reason, /连续 4 次没有给出能执行的动作（没有调用工具），最后说的是「点击“方块”。」/);
+	const one = (1000 * 1.5 + 7 * 4.5 + 30 * 4.5) / 1e6; // the usage the fake model reports, at the list price
+	assert.ok(Math.abs(cost - 4 * one) < 1e-6, `CNY ${cost}`);
 });
 
 test("time to decode a picture", async () => {

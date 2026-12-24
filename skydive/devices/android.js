@@ -22,6 +22,9 @@ const KEYS = { back: 4, home: 3, enter: 66, backspace: 67, volume_up: 24, volume
 // recording of that, the notice began 1.9 s after the screen was lit and covered it at 2.3 s; a key pressed before is lost
 const POCKET_MS = 4000;
 const BAR_MS = 4000; // the volume bar goes away by itself after 3 s
+// The home key brings back the page of the home screen that was left last; pressed again there, it goes to the first page. Only
+// when the home screen is in front already (opening it took up to 1.3 s), and two within 0.3 s may be taken for a gesture
+const HOME_MS = 1500;
 const STREAMS = [0, 1, 2, 3, 4, 5]; // call, system, ring, music, alarm, notification: which one the keys change is up to the phone
 const FLUSH = Buffer.from([0, 0, 0, 1, 9, 0xf0]); // an access unit delimiter: without it the decoder keeps a picture until the next one
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -39,7 +42,7 @@ class Device {
 
 	async adb(...args) { return (await execFile("adb", ["-s", this.address, ...args.map(String)], { timeout: 20000 })).stdout.trim(); }
 
-	// connects, wakes the screen and goes to the home screen
+	// connects, wakes the screen and goes to the first page of the home screen
 	async start() {
 		Object.assign(this, { jpeg: null, alive: false });
 		const said = (await execFile("adb", ["connect", this.address], { timeout: 20000 })).stdout.trim(); // exit code 0 even if it failed
@@ -68,6 +71,8 @@ class Device {
 		await sleep(500);
 		await this.restoreVolume();
 		await sleep(BAR_MS);
+		await this.key("home");
+		await sleep(HOME_MS);
 		await this.key("home");
 		await sleep(1000);
 	}
