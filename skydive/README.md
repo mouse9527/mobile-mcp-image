@@ -11,8 +11,8 @@ goal / stop --HTTP--> server.js -- lib/agent.js <--WebSocket--> realtime model
                                    devices/x11.js <--> virtual desktop (Xvfb + XFCE)
 ```
 
-The first device is a throw-away virtual desktop in the same container. Another device is another file in `devices/` with the
-same few functions (listed at the top of `lib/agent.js`), chosen with `DEVICE`.
+Two devices so far, chosen with `DEVICE`: `x11`, a throw-away virtual desktop in the same container, and `android`, a phone over
+the network (below). Another one is another file in `devices/` with the same few functions (listed at the top of `lib/agent.js`).
 
 **There is no protection against wrong taps.** What the model says is done. If the picture did not change after an action, the
 model is told so with the next picture, nothing more (`lib/compare.js`). There is a stop, and limits on steps, time and
@@ -42,6 +42,24 @@ docker exec skydive node handshake.js   # only checks the connection to the mode
 
 A request is sent only if the most it can cost (about CNY 0.3) still fits under the limit, so tasks end somewhat below it.
 
+## An Android phone
+
+`devices/android.js` uses the server part of [scrcpy](https://github.com/Genymobile/scrcpy) 5.2 (Apache-2.0): the screen as a video
+stream, touches, keys and text on the same connection. The desktop is not needed:
+
+```bash
+docker run --rm --init --name skydive -e DEVICE=android -e ANDROID_ADDRESS=<phone>:5555 -e ADB_KEY=/keys/adbkey -v <directory with the key>:/keys:ro \
+  -e REALTIME_URL=… -e REALTIME_KEY=… -v "$PWD/out:/work" --entrypoint node skydive server.js
+```
+
+- **Connected only while a task runs.** It starts with waking the screen and the home screen, and ends with the connection closed,
+  after a stop too. Other adb connections to the phone go on. A lock screen that asks for a code has to be opened by hand.
+- **Nothing is installed, no setting is changed.** One file goes to `/data/local/tmp`; scrcpy deletes it as soon as it has started,
+  and its processes end with the connection. Text that is not ASCII goes through the phone's clipboard and replaces what was there.
+- The key has to be one the phone already trusts (debugging allowed for it). Xiaomi phones also need "USB debugging (Security
+  settings)" for taps.
+- The recording shows everything that is on the screen.
+
 ## Records
 
 `OUT_DIR/<id>/screen.mp4` is the recording, `task.json` the steps. Times per step: `wait_ms` (0.7 s for the screen to settle, at
@@ -51,4 +69,6 @@ the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: s
 ## Tests
 
 `.github/workflows/skydive.yml` runs `test/` inside the image: the desktop is real, the model is a fake with a fixed script. It
-shows that the chain works, not that a model finds its way. Recordings are in the artifact `skydive-recordings`.
+shows that the chain works, not that a model finds its way. A second job does the same on an Android emulator, with settings →
+display → back, while another adb connection is in use, and compares the phone's settings, files and processes before and after.
+Recordings are in the artifacts `skydive-recordings` and `skydive-android`.

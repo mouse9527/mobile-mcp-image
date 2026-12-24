@@ -1,11 +1,11 @@
-// Runs in the container against a real Android (an emulator in CI), reached as a phone is: ANDROID_ADDRESS, ADB_VENDOR_KEYS.
+// Runs in the container against a real Android (an emulator in CI), reached as a phone is: ANDROID_ADDRESS, ADB_KEY.
 // Only the model is fake; it finds the texts it taps in the accessibility tree. The phone has to be set to Chinese.
 "use strict";
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn, execFileSync } = require("node:child_process");
+const { spawn, spawnSync, execFileSync } = require("node:child_process");
 const { Device } = require("../devices/android.js");
 const { gray, same } = require("../lib/compare.js");
 const { FakeModel } = require("./fake-model.js");
@@ -40,6 +40,12 @@ async function alike(jpeg, png) {
 	return n < 0.03 * a.length;
 }
 const front = () => (/ResumedActivity[^\n]*? ([\w.]+\/[\w.$]+)/.exec(adb("shell", "dumpsys", "activity", "activities")) || [])[1] || "";
+
+test("without the key nothing starts", () => {
+	const { status, stderr } = spawnSync(process.execPath, [path.join(__dirname, "../server.js")], { env: { ...process.env, REALTIME_URL: url, REALTIME_KEY: "test", OUT_DIR: path.join(OUT, "nokey"), HOME: "/tmp/nokey", DEVICE: "android", ADB_KEY: "/keys/missing" }, encoding: "utf8", timeout: 10000 });
+	assert.equal(status, 1);
+	assert.match(stderr, /ENOENT/);
+});
 
 test("device: connects, streams, taps; text arrives, Chinese too", async () => {
 	const d = new Device();

@@ -54,7 +54,7 @@ jobs:
           timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done' || { tail -50 emulator.log; exit 1; }
           # the home screen comes a good while after "boot completed"
           for i in $(seq 40); do adb shell 'uiautomator dump /data/local/tmp/ui.xml; grep -c "com.android.launcher3" /data/local/tmp/ui.xml; rm -f /data/local/tmp/ui.xml' > ui.txt 2>&1; grep -qx 1 ui.txt && break; sleep 3; done; cat ui.txt; sleep 10
-          adb shell getprop ro.build.version.release; adb shell getprop persist.sys.locale; adb shell wm size
+          adb shell getprop ro.build.version.release; echo "asks for a key: $(adb shell getprop ro.adb.secure)"; adb shell getprop persist.sys.locale; adb shell wm size
 
       - name: tests on the emulator
         run: |
@@ -63,7 +63,7 @@ jobs:
           state > before.txt
           # somebody else's connection to the same phone, in use all the time
           (while [ ! -e done ]; do adb -s emulator-5554 shell echo ok || echo LOST; sleep 0.5; done) > other.txt 2>&1 &
-          run() { docker run --rm --init --network host --cpus 2 --memory 2g -e ANDROID_ADB_SERVER_PORT=5038 -e ADB_VENDOR_KEYS=/keys/adbkey -e ANDROID_ADDRESS=127.0.0.1:5555 -e DEVICE=android \
+          run() { docker run --rm --init --network host --cpus 2 --memory 2g -e ANDROID_ADB_SERVER_PORT=5038 -e ADB_KEY=/keys/adbkey -e ANDROID_ADDRESS=127.0.0.1:5555 -e DEVICE=android \
             -v "$PWD/keys:/keys:ro" -v "$PWD/out:/work" --entrypoint "$@"; }
           code=0
           run node skydive:ci --test --test-force-exit --test-reporter spec test/android.test.js || code=$?

@@ -132,10 +132,13 @@ test("every icon of the bottom bar and the desktop does something", async () => 
 	const d = new Device();
 	d.start();
 	const next = async (wait) => { const since = Date.now() + wait; while (!d.latestFrame() || d.latestFrame().at < since) await sleep(20); return gray(d.latestFrame().jpeg); };
-	const windows = () => execFileSync("xdotool", ["search", "--onlyvisible", "--name", "."], { encoding: "utf8" }).split("\n").filter(Boolean);
+	// not those of the panel (tooltips, menus): it does not survive that they are closed from outside
+	const windows = () => execFileSync("xdotool", ["search", "--onlyvisible", "--name", "."], { encoding: "utf8" }).split("\n").filter((w) => {
+		try { return w && execFileSync("xdotool", ["getwindowname", w], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() !== "xfce4-panel"; } catch { return false; }
+	});
 	try {
 		const old = windows();
-		// "show desktop" comes last: it hides the windows, and is the only one that opens none
+		// "show desktop" comes last: it hides the windows. It opens none, and the folder only a menu
 		for (const [name, x, y] of [["terminal", 288, 1160], ["files", 336, 1160], ["browser", 384, 1160], ["finder", 432, 1160], ["folder", 488, 1160], ["home", 61, 68], ["disk", 61, 170], ["desktop", 232, 1160]]) {
 			execFileSync("xdotool", ["mousemove", x, y].map(String)); // so that highlight and tooltip are there before
 			const a = await next(1000);
@@ -146,7 +149,7 @@ test("every icon of the bottom bar and the desktop does something", async () => 
 			for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 16) n++;
 			console.log(`${name}: ${(100 * n / a.length).toFixed(1)} % of the picture changed`);
 			const opened = windows().filter((w) => !old.includes(w));
-			if (name !== "desktop") assert.ok(n / a.length > 0.01 && opened.length > 0, `${name}: ${n} pixels, ${opened.length} windows`);
+			assert.ok(n / a.length > 0.01 && (opened.length > 0 || name === "desktop" || name === "folder"), `${name}: ${n} pixels, ${opened.length} windows`);
 			await d.key("escape");
 			for (const w of windows().filter((v) => !old.includes(v))) try { execFileSync("xdotool", ["windowclose", w], { stdio: "ignore" }); } catch { /* gone */ }
 			await sleep(500);

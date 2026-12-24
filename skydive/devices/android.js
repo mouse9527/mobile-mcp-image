@@ -1,11 +1,14 @@
 // An Android phone over the network, through the server part of scrcpy (doc/develop.md there): it streams the screen as H.264
 // and takes touches, keys and text. All that knows about Android is in this file.
 //   ANDROID_ADDRESS   host:port of the phone's adb
-//   ADB_VENDOR_KEYS   file with the adb key that the phone trusts (read by adb itself)
+//   ADB_KEY           file with the adb key that the phone trusts. It is copied to $HOME/.android, where adb wants it. Without it
+//                     nothing starts: adb would make a new key, and the phone would ask its owner about it
 // Nothing is installed and no setting is changed. One file is pushed to /data/local/tmp, and scrcpy deletes it as soon as it runs.
 // Other adb connections to the phone are left alone.
 "use strict";
+const fs = require("node:fs");
 const net = require("node:net");
+const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const execFile = require("node:util").promisify(require("node:child_process").execFile);
@@ -20,7 +23,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 class Device {
 	constructor() {
 		this.address = process.env.ANDROID_ADDRESS;
-		if (!this.address) throw new Error("ANDROID_ADDRESS is required");
+		if (!this.address || !process.env.ADB_KEY) throw new Error("ANDROID_ADDRESS and ADB_KEY are required");
+		const dir = path.join(process.env.HOME, ".android");
+		fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+		fs.writeFileSync(path.join(dir, "adbkey"), fs.readFileSync(process.env.ADB_KEY), { mode: 0o600 });
+		fs.rmSync(path.join(dir, "adbkey.pub"), { force: true }); // of another key; adb works it out
 		this.keys = Object.keys(KEYS);
 	}
 
@@ -90,7 +97,7 @@ class Device {
 	decode(width, height) {
 		if (this.decoder) this.decoder.kill("SIGKILL");
 		const p = this.decoder = spawn("ffmpeg", ["-v", "error", "-threads", "1", "-flags", "low_delay", "-probesize", "4096", "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "h264", "-i", "-",
-			"-threads", "1", "-c:v", "mjpeg", "-q:v", "5", "-fps_mode", "passthrough", "-flush_packets", "1", "-f", "image2pipe", "-"], { stdio: ["pipe", "pipe", "inherit"] });
+			"-threads", "1", "-c:v", "mjpeg", "-q:v", "7", "-fps_mode", "passthrough", "-flush_packets", "1", "-f", "image2pipe", "-"], { stdio: ["pipe", "pipe", "inherit"] });
 		p.stdin.on("error", () => {});
 		let buf = Buffer.alloc(0);
 		p.stdout.on("data", (d) => {
