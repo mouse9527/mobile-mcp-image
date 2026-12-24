@@ -29,7 +29,7 @@ const title = () => { try { return execFileSync("xdotool", ["getactivewindow", "
 const tap = ([x, y], target) => ({ name: "tap", args: { point: [Math.round((x / W) * 1000), Math.round((y / H) * 1000)], target } });
 
 // the places the demo taps, in pixels
-const MENU = [40, 13], SETTINGS = [60, 100], MANAGER = [250, 100], APPEARANCE = [150, 300], ALL = [100, 700];
+const MENU = [40, 13], SETTINGS = [40, 145], MANAGER = [220, 145], APPEARANCE = [150, 300], ALL = [100, 700];
 
 test("device: a running stream of pictures; a tap changes the next one; text arrives", async () => {
 	const d = new Device();
