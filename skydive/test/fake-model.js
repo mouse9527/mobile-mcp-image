@@ -56,9 +56,9 @@ class FakeModel {
 		return `ws://127.0.0.1:${this.srv.address().port}/v1/realtime`;
 	}
 
-	answer(send, sock, image) {
+	async answer(send, sock, image) {
 		let a = this.script.shift() || { name: "give_up", args: { reason: "script over" } };
-		if (typeof a === "function") a = a(image);
+		if (typeof a === "function") a = await a(image);
 		if (a.drop) return sock.destroy();
 		send({ type: "response.function_call_arguments.done", name: a.name, arguments: JSON.stringify(a.args) });
 		return send({ type: "response.done", response: { status: "completed", usage: this.usage } });

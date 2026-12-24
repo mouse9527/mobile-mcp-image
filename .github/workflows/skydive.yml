@@ -44,14 +44,16 @@ jobs:
           sudo chmod 666 /dev/kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          (yes || true) | sdkmanager --install emulator platform-tools "system-images;android-34;google_apis;x86_64" > sdk.log 2>&1 || { tail sdk.log; exit 1; }
+          (yes || true) | sdkmanager --install emulator platform-tools "system-images;android-34;default;x86_64" > sdk.log 2>&1 || { tail sdk.log; exit 1; }
           export ANDROID_AVD_HOME="$PWD/avd"
           mkdir -p ~/.android keys avd out && adb keygen ~/.android/adbkey && install -m 644 ~/.android/adbkey keys/adbkey
-          echo no | avdmanager create avd -n phone -d pixel_6 -k "system-images;android-34;google_apis;x86_64"
+          echo no | avdmanager create avd -n phone -d pixel_6 -k "system-images;android-34;default;x86_64"
+          # a small screen: the runner draws it without a GPU
+          sed -i '/^hw.lcd/d' avd/phone.avd/config.ini && printf 'hw.lcd.width=540\nhw.lcd.height=1200\nhw.lcd.density=210\nhw.ramSize=4096\n' >> avd/phone.avd/config.ini
           nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -change-locale zh-CN > emulator.log 2>&1 &
           timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done' || { tail -50 emulator.log; exit 1; }
           # the home screen comes a good while after "boot completed"
-          for i in $(seq 40); do adb shell 'uiautomator dump /data/local/tmp/ui.xml; grep -c Chrome /data/local/tmp/ui.xml; rm -f /data/local/tmp/ui.xml' > ui.txt 2>&1; grep -qx 1 ui.txt && break; sleep 3; done; cat ui.txt; sleep 10
+          for i in $(seq 40); do adb shell 'uiautomator dump /data/local/tmp/ui.xml; grep -c "com.android.launcher3" /data/local/tmp/ui.xml; rm -f /data/local/tmp/ui.xml' > ui.txt 2>&1; grep -qx 1 ui.txt && break; sleep 3; done; cat ui.txt; sleep 10
           adb shell getprop ro.build.version.release; adb shell getprop persist.sys.locale; adb shell wm size
 
       - name: tests on the emulator
@@ -66,8 +68,8 @@ jobs:
           code=0
           run node skydive:ci --test --test-force-exit --test-reporter spec test/android.test.js || code=$?
           touch done; sleep 2
-          echo "other connection: $(grep -c ok other.txt) answers, $(grep -vc ok other.txt) failures"; grep -v ok other.txt | sort | uniq -c || true
-          state > after.txt; echo "settings changed on the phone:"; diff before.txt after.txt && echo none || true
+          echo "other connection: $(grep -c ok other.txt) answers, $(grep -vc ok other.txt) failures"; grep -v ok other.txt | sort | uniq -c | head || true
+          state > after.txt; echo "settings changed on the phone:"; diff before.txt after.txt | cut -c1-150 | head -40
           echo "left on the phone:"; adb -s emulator-5554 shell 'ls -la /data/local/tmp; ps -A -o PID,NAME,ARGS | grep -iE "scrcpy|app_process" | grep -v grep' || true
           run sh skydive:ci -c 'ffmpeg -v error -y -i /work/android/*/screen.mp4 -vf "fps=1/2,scale=300:-1,tile=10x1:padding=6" -frames:v 1 /work/android/overview.png' || true
           exit $code

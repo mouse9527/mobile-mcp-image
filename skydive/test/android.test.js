@@ -12,7 +12,7 @@ const { FakeModel } = require("./fake-model.js");
 
 const OUT = process.env.OUT_DIR, PHONE = process.env.ANDROID_ADDRESS;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const adb = (...args) => execFileSync("adb", ["-s", PHONE, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30000 });
+const adb = (...args) => execFileSync("adb", ["-s", PHONE, ...args], { encoding: args[0] === "exec-out" ? "buffer" : "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30000, maxBuffer: 5e7 });
 const keep = (name, jpeg) => { fs.mkdirSync(path.dirname(path.join(OUT, name)), { recursive: true }); fs.writeFileSync(path.join(OUT, name), jpeg); };
 const link = () => { execFileSync("adb", ["connect", PHONE]); adb("wait-for-device"); };
 const model = new FakeModel();
@@ -31,6 +31,14 @@ function texts() {
 	return [...xml.matchAll(/ text="([^"]*)".*? bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)].filter((m) => m[1])
 		.map(([, text, a, b, c, d]) => ({ text, x: Math.round(((+a + +c) / 2 / W) * 1000), y: Math.round(((+b + +d) / 2 / H) * 1000) }));
 }
+// the picture from the stream against a screenshot made by the phone itself, both small: is less than 3 % different?
+async function alike(jpeg, png) {
+	const small = (input) => execFileSync("ffmpeg", ["-v", "error", "-i", "-", "-vf", "scale=90:200", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { input });
+	const a = small(jpeg), b = small(png);
+	let n = 0;
+	for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 24) n++;
+	return n < 0.03 * a.length;
+}
 const front = () => (/ResumedActivity[^\n]*? ([\w.]+\/[\w.$]+)/.exec(adb("shell", "dumpsys", "activity", "activities")) || [])[1] || "";
 
 test("device: connects, streams, taps; text arrives, Chinese too", async () => {
@@ -40,6 +48,7 @@ test("device: connects, streams, taps; text arrives, Chinese too", async () => {
 	console.log(`connected in ${Date.now() - t0} ms, picture ${d.width}x${d.height}`);
 	try {
 		await sleep(1000);
+		assert.ok(await alike(d.latestFrame().jpeg, adb("exec-out", "screencap", "-p")), "the picture is what the phone shows");
 		const home = d.latestFrame();
 		keep("device/1-home.jpg", home.jpeg);
 		assert.ok(home.height <= 1184 && home.width < home.height && home.jpeg.length * 4 / 3 < 226000);
@@ -93,31 +102,34 @@ function gone() {
 test("demo task: settings -> display -> back, over HTTP", async () => {
 	link();
 	adb("shell", "am", "force-stop", "com.android.settings");
-	const at = [], up = { name: "swipe", args: { from: [500, 800], to: [500, 300] } };
-	const done = {};
-	const look = (image) => {
+	const up = { name: "swipe", args: { from: [500, 800], to: [500, 300] } };
+	const seen = []; // what each picture given to the model showed, as far as the phone still shows it now
+	const settings = (t) => t.has("电池") && t.has("存储"), display = (t) => t.has("深色主题") && !t.has("电池");
+	let been = false;
+	// a slow emulator has not always drawn the page when the picture is taken; what counts is the picture, so then look again
+	const look = async (image) => {
 		link();
-		const act = front();
-		at.push(act);
-		keep(`android/step-${at.length}.jpg`, image);
-		const tapOn = (text) => { const e = texts().find((x) => x.text === text); return e ? { name: "tap", args: { point: [e.x, e.y], target: text } } : up; };
-		if (!done.settings && !act.startsWith("com.android.settings/")) return tapOn("设置");
-		done.settings = done.settings || act;
-		if (!done.display && act === done.settings) return tapOn("显示");
-		done.display = done.display || act;
-		if (act !== done.settings) return { name: "key", args: { name: "back" } };
-		return { name: "done", args: { summary: "进过显示，已返回设置" } };
+		const list = texts(), t = new Set(list.map((e) => e.text));
+		keep(`android/step-${seen.length + 1}.jpg`, image);
+		const now = adb("exec-out", "screencap", "-p");
+		const fresh = await alike(image, now);
+		const page = !fresh ? "?" : settings(t) ? "settings" : display(t) ? "display" : "other";
+		seen.push(page);
+		const tapOn = (text) => { const e = list.find((x) => x.text === text); return e ? { name: "tap", args: { point: [e.x, e.y], target: text } } : up; };
+		if (!fresh) return { name: "swipe", args: { from: [500, 500], to: [500, 501] } }; // does next to nothing
+		if (page === "display") { been = true; return { name: "key", args: { name: "back" } }; }
+		if (page === "settings") return been ? { name: "done", args: { summary: "进过显示，已返回设置" } } : tapOn("显示");
+		return tapOn("设置");
 	};
-	model.reset(Array(15).fill(look));
+	model.reset(Array(20).fill(look));
 	const s = await service("android");
 	try {
-		const { id } = await s.call("POST", "/tasks", { goal: "打开设置，进入「显示」，再返回", max_steps: 15 });
+		const { id } = await s.call("POST", "/tasks", { goal: "打开设置，进入「显示」，再返回", max_steps: 20 });
 		const t = await s.finish(id);
-		console.log(JSON.stringify({ at, ...t }, null, 1));
+		console.log(JSON.stringify({ seen, ...t }, null, 1));
 		console.log(model.texts.join("\n"));
 		assert.equal(t.status, "done");
-		assert.ok(done.settings && done.display && done.display !== done.settings);
-		assert.equal(at.at(-1), done.settings);
+		assert.match(seen.join(" "), /settings.* display.* settings$/);
 		assert.ok(fs.statSync(path.join(s.out, id, "screen.mp4")).size > 10000, "there is a recording");
 		gone();
 	} finally { await s.close(); }
