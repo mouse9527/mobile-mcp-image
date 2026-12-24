@@ -31,7 +31,7 @@ const tap = ([x, y], target) => ({ name: "tap", args: { point: [Math.round((x / 
 // the places the demo taps, in pixels
 const MENU = [40, 13], SETTINGS = [40, 145], MANAGER = [220, 145], APPEARANCE = [302, 493], ALL = [503, 823];
 
-test("device: a running stream of pictures; a tap changes the next one; text arrives", async () => {
+test("device: a running stream of pictures; a tap changes the next one; text arrives; a swipe scrolls", async () => {
 	const d = new Device();
 	d.start();
 	const next = async (since = Date.now()) => { while (!d.latestFrame() || d.latestFrame().at < since) await sleep(20); return d.latestFrame(); };
@@ -52,10 +52,15 @@ test("device: a running stream of pictures; a tap changes the next one; text arr
 		await d.key("escape");
 
 		const typed = path.join(OUT, "device/typed.txt"), text = "Skydive 设置 外观 123";
-		const term = spawn("xterm", ["-u8", "-fa", "WenQuanYi Zen Hei Mono", "-e", "sh", "-c", `read -r l; printf %s "$l" > ${typed}`]);
+		const term = spawn("xterm", ["-u8", "-fa", "WenQuanYi Zen Hei Mono", "-e", "sh", "-c", `seq 500; read -r l; printf %s "$l" > ${typed}`]);
 		await sleep(2000);
 		await d.type(text);
-		keep("device/3-typed.jpg", (await next(Date.now() + 700)).jpeg);
+		const bottom = await next(Date.now() + 700);
+		keep("device/3-typed.jpg", bottom.jpeg);
+		await d.swipe({ x: 300, y: 150 }, { x: 300, y: 350 }, 300);
+		const up = await next(Date.now() + 700);
+		keep("device/4-after-swipe.jpg", up.jpeg);
+		assert.ok(changed(bottom.jpeg, up.jpeg) > 0.005, `a swipe scrolls: ${changed(bottom.jpeg, up.jpeg)}`);
 		await d.key("enter");
 		await sleep(500);
 		term.kill();
