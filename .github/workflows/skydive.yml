@@ -64,6 +64,11 @@ jobs:
           docker logs skydive
           test "$(docker inspect -f '{{.State.ExitCode}}' skydive)" = 0
 
+      - name: overview of the demo recording (one picture every 2 s)
+        run: |
+          docker run --rm --network none -v "$PWD/out:/work" --entrypoint sh skydive:ci -c \
+            'ffmpeg -v error -y -i /work/demo/*/screen.mp4 -vf "fps=1/2,scale=300:-1,tile=6x1:padding=6" -frames:v 1 /work/demo/overview.png'
+
       - name: make the results readable
         if: always()
         run: sudo chmod -R a+rX out
