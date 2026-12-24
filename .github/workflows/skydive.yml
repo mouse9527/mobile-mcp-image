@@ -20,7 +20,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
@@ -46,7 +46,7 @@ jobs:
         run: |
           install -d -m 777 out
           docker run --rm --network none --cpus 2 --memory 2g -v "$PWD/out:/work" skydive:ci \
-            node --test --test-reporter spec test/skydive.test.js
+            node --test --test-force-exit --test-reporter spec test/skydive.test.js
 
       # started as for a real run, but there is no model to connect to: the task has to end with that error
       - name: the service by itself

@@ -34,6 +34,7 @@ const MENU = [40, 13], SETTINGS = [40, 145], MANAGER = [220, 145], APPEARANCE = 
 test("device: a running stream of pictures; a tap changes the next one; text arrives; a swipe scrolls", async () => {
 	const d = new Device();
 	d.start();
+	let term;
 	const next = async (since = Date.now()) => { while (!d.latestFrame() || d.latestFrame().at < since) await sleep(20); return d.latestFrame(); };
 	try {
 		const seen = new Set();
@@ -52,7 +53,7 @@ test("device: a running stream of pictures; a tap changes the next one; text arr
 		await d.key("escape");
 
 		const typed = path.join(OUT, "device/typed.txt"), text = "Skydive 设置 外观 123";
-		const term = spawn("xterm", ["-u8", "-fa", "WenQuanYi Zen Hei Mono", "-e", "sh", "-c", `seq 500; read -r l; printf %s "$l" > ${typed}`]);
+		term = spawn("xterm", ["-u8", "-fa", "WenQuanYi Zen Hei Mono", "-e", "sh", "-c", `find /usr/share | head -500; read -r l; printf %s "$l" > ${typed}`]);
 		await sleep(2000);
 		await d.type(text);
 		const bottom = await next(Date.now() + 700);
@@ -63,9 +64,8 @@ test("device: a running stream of pictures; a tap changes the next one; text arr
 		assert.ok(changed(bottom.jpeg, up.jpeg) > 0.005, `a swipe scrolls: ${changed(bottom.jpeg, up.jpeg)}`);
 		await d.key("enter");
 		await sleep(500);
-		term.kill();
 		assert.equal(fs.readFileSync(typed, "utf8"), text);
-	} finally { d.stop(); }
+	} finally { d.stop(); if (term) term.kill(); }
 });
 
 // starts the service as its own process
