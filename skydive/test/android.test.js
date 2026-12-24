@@ -23,7 +23,10 @@ after(() => model.close());
 // [{text, x, y}] of what can be read on the screen, places in 0-1000
 function texts() {
 	let xml = "";
-	try { xml = adb("exec-out", "sh", "-c", "'uiautomator dump /data/local/tmp/ui.xml >/dev/null; cat /data/local/tmp/ui.xml; rm /data/local/tmp/ui.xml'"); } catch { /* moving */ }
+	for (let i = 0; i < 3 && !xml.includes("<hierarchy"); i++) {
+		xml = adb("shell", "uiautomator dump /data/local/tmp/ui.xml 2>&1; cat /data/local/tmp/ui.xml 2>&1; rm -f /data/local/tmp/ui.xml");
+		if (!xml.includes("<hierarchy")) console.log(`uiautomator: ${xml.slice(0, 300)}`);
+	}
 	const [, W, H] = /(\d+)x(\d+)\s*$/.exec(adb("shell", "wm", "size"));
 	return [...xml.matchAll(/ text="([^"]*)".*? bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)].filter((m) => m[1])
 		.map(([, text, a, b, c, d]) => ({ text, x: Math.round(((+a + +c) / 2 / W) * 1000), y: Math.round(((+b + +d) / 2 / H) * 1000) }));
