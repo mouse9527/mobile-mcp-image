@@ -63,7 +63,7 @@ class Device {
 		await sleep(POCKET_MS);
 		this.volume = await this.volumes();
 		await this.key("volume_up");
-		await sleep(100);
+		await sleep(500);
 		await this.key("volume_down");
 		await sleep(500);
 		await this.restoreVolume();
