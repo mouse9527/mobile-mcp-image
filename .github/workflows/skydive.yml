@@ -48,6 +48,22 @@ jobs:
           docker run --rm --network none --cpus 2 --memory 2g -v "$PWD/out:/work" skydive:ci \
             node --test --test-reporter spec test/skydive.test.js
 
+      # started as for a real run, but there is no model to connect to: the task has to end with that error
+      - name: the service by itself
+        run: |
+          install -d -m 777 out/service
+          docker run -d --name skydive --network none --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2g \
+            -e REALTIME_URL=ws://127.0.0.1:9/ -e REALTIME_KEY=none -v "$PWD/out/service:/work" skydive:ci
+          for i in $(seq 60); do docker logs skydive 2>&1 | grep -q listening && break; sleep 1; done
+          id=$(docker exec skydive curl -sf localhost:8080/tasks -d '{"goal": "打开设置管理器"}' | jq -r .id)
+          docker exec skydive curl -sf "localhost:8080/tasks/$id" | jq -e '.status == "running"'
+          sleep 12
+          docker exec skydive curl -sf "localhost:8080/tasks/$id" | tee /dev/stderr | jq -e '.status == "error" and .cost_cny == 0'
+          docker exec skydive node handshake.js && exit 1
+          docker stop -t 20 skydive
+          docker logs skydive
+          test "$(docker inspect -f '{{.State.ExitCode}}' skydive)" = 0
+
       - name: make the results readable
         if: always()
         run: sudo chmod -R a+rX out
