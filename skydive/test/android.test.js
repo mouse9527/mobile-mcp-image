@@ -49,11 +49,18 @@ test("device: connects, streams, taps; text arrives, Chinese too", async () => {
 	try {
 		await sleep(1000);
 		assert.ok(await alike(d.latestFrame().jpeg, adb("exec-out", "screencap", "-p")), "the picture is what the phone shows");
-		const home = d.latestFrame();
-		keep("device/1-home.jpg", home.jpeg);
+		let home = d.latestFrame(), still = false;
 		assert.ok(home.height <= 1184 && home.width < home.height && home.jpeg.length * 4 / 3 < 226000);
-		await sleep(2000);
-		assert.ok(same(await gray(home.jpeg), await gray(d.latestFrame().jpeg)), "still while nothing happens");
+		// a phone that has just started is still busy drawing; after that nothing may differ, not even by the video's noise
+		for (let i = 0; i < 10 && !still; i++) {
+			keep(`device/1-home-${i}.jpg`, home.jpeg);
+			await sleep(2000);
+			const now = d.latestFrame(), a = await gray(home.jpeg), b = await gray(now.jpeg);
+			console.log(`idle: ${a.reduce((n, v, k) => n + (Math.abs(v - b[k]) > 32), 0)} pixels differ, new picture: ${now.jpeg !== home.jpeg}`);
+			still = same(a, b);
+			home = now;
+		}
+		assert.ok(still, "still while nothing happens");
 		let n = 0, last = null;
 		const count = setInterval(() => { if (d.jpeg !== last) { n++; last = d.jpeg; } }, 5);
 		await d.swipe({ x: d.width / 2, y: d.height * 0.8 }, { x: d.width / 2, y: d.height * 0.2 }, 300);
