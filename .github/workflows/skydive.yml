@@ -59,6 +59,20 @@ jobs:
       - name: tests on the emulator
         run: |
           install -d -m 777 out
+          # PROBE-BEGIN
+          a="adb -s emulator-5554 shell"
+          get() { $a 'cmd media_session volume --stream 3 --get' | tail -1; }
+          echo "PROBE usage"; $a 'cmd media_session help' 2>&1 | tail -40; $a 'cmd audio help' 2>&1 | grep -i volume
+          get; echo "PROBE set 7"; $a 'cmd media_session volume --stream 3 --set 7' 2>&1; sleep 1; get; sleep 3; get
+          echo "PROBE show set 9"; $a 'cmd media_session volume --show --stream 3 --set 9' 2>&1; sleep 1; get
+          echo "PROBE adj raise"; $a 'cmd media_session volume --stream 3 --adj raise' 2>&1; sleep 1; get
+          echo "PROBE cmd audio"; $a 'cmd audio set-volume 3 8' 2>&1 | head -5; sleep 1; get
+          echo "PROBE key up"; $a input keyevent 24; sleep 1; get; echo "PROBE key down"; $a input keyevent 25; sleep 1; get
+          $a dumpsys audio | grep -iE 'setStreamVolume|adjust|fixed|safe' | tail -20
+          $a dumpsys audio | grep -A6 'STREAM_MUSIC:' | head -12
+          $a input keyevent 24; sleep 0.5; $a dumpsys window visible | grep -iE 'volume' | head -5; $a logcat -d | grep -iE 'volume' | tail -15
+          exit 1
+          # PROBE-END
           state() { for t in system secure global; do adb -s emulator-5554 shell settings list $t; done; }
           state > before.txt
           # somebody else's connection to the same phone, in use all the time
