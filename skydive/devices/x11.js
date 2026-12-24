@@ -31,7 +31,7 @@ class Device {
 		});
 	}
 
-	stop() { this.grab.kill(); }
+	stop() { this.grab.kill("SIGKILL"); }
 
 	latestFrame() { return this.frame; }
 

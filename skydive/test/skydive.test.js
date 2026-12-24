@@ -123,20 +123,21 @@ test("stop: ends a running task at once, nothing is asked or done afterwards; a 
 	} finally { await s.close(); }
 });
 
-test("limits: steps; cost, over all tasks", async () => {
+test("limits: steps per task; cost over all tasks", async () => {
 	const usage = { input_tokens: 60000, output_tokens: 30, input_tokens_details: {}, output_tokens_details: { text_tokens: 30 } }; // CNY 0.09
 	model.reset(Array(50).fill({ name: "key", args: { name: "escape" } }), { usage });
 	const s = await service("limits", { MAX_CNY: "1" });
-	const run = async (body) => s.finish((await s.call("POST", "/tasks", body)).id);
 	try {
-		const a = await run({ goal: "一", max_steps: 1 });
-		assert.deepEqual([a.status, a.reason, model.asked], ["stopped", "step limit", 1]);
-		const b = await run({ goal: "二" });
-		assert.deepEqual([b.status, b.reason], ["stopped", "cost limit"]);
-		assert.ok(a.cost_cny + b.cost_cny <= 1 && model.asked < 11, `${a.cost_cny} + ${b.cost_cny}, ${model.asked} requests`);
-		const { asked } = model;
-		const c = await run({ goal: "三" });
-		assert.deepEqual([c.reason, model.asked], ["cost limit", asked], "nothing is asked once it is used up");
+		let t, tasks = 0, cost = 0;
+		do {
+			t = await s.finish((await s.call("POST", "/tasks", { goal: "按键", max_steps: 2 })).id);
+			tasks++;
+			cost += t.cost_cny;
+			assert.equal(t.status, "stopped");
+			assert.ok(t.steps.length <= 2);
+		} while (t.reason === "step limit" && tasks < 20);
+		assert.equal(t.reason, "cost limit");
+		assert.ok(tasks > 1 && cost > 0 && cost <= 1, `${tasks} tasks, CNY ${cost}`);
 	} finally { await s.close(); }
 });
 

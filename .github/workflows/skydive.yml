@@ -48,6 +48,10 @@ jobs:
           docker run --rm --network none --cpus 2 --memory 2g -v "$PWD/out:/work" skydive:ci \
             node --test --test-reporter spec test/skydive.test.js
 
+      - name: make the results readable
+        if: always()
+        run: sudo chmod -R a+rX out
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
