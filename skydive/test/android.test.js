@@ -116,7 +116,7 @@ test("demo task: settings -> display -> back, over HTTP", async () => {
 		const page = !fresh ? "?" : settings(t) ? "settings" : display(t) ? "display" : "other";
 		seen.push(page);
 		const tapOn = (text) => { const e = list.find((x) => x.text === text); return e ? { name: "tap", args: { point: [e.x, e.y], target: text } } : up; };
-		if (!fresh) return { name: "swipe", args: { from: [500, 500], to: [500, 501] } }; // does next to nothing
+		if (!fresh) return { name: "tap", args: { point: [500, 5], target: "状态栏空白处" } }; // does nothing
 		if (page === "display") { been = true; return { name: "key", args: { name: "back" } }; }
 		if (page === "settings") return been ? { name: "done", args: { summary: "进过显示，已返回设置" } } : tapOn("显示");
 		return tapOn("设置");
