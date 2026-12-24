@@ -27,6 +27,9 @@ function effect(action, still) {
 	return `上一步${did}，画面没有变化。${still > 1 ? `已经连续 ${still} 次操作后画面没有变化。` : ""}`;
 }
 
+// after "done", with a new session and a new picture
+const CHECK = "前面的步骤报告任务已完成，请核对。先看清最新画面是什么页面，再对照任务：如果已经停在任务要求的最后状态，调用 done；如果不是，就接着做没做成的那一步。";
+
 const isPoint = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 
@@ -48,4 +51,4 @@ function parseCall(calls, keys) {
 	}
 }
 
-module.exports = { tools, instructions, parseCall, effect };
+module.exports = { tools, instructions, parseCall, effect, CHECK };

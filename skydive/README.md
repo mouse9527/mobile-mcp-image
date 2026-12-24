@@ -15,7 +15,8 @@ Two devices so far, chosen with `DEVICE`: `x11`, a throw-away virtual desktop in
 the network (below). Another one is another file in `devices/` with the same few functions (listed at the top of `lib/agent.js`).
 
 **There is no protection against wrong taps.** What the model says is done. If the picture did not change after an action, the
-model is told so with the next picture, nothing more (`lib/compare.js`). There is a stop, and limits on steps, time and
+model is told so with the next picture, nothing more (`lib/compare.js`). When the model says "done", it is asked once more, in a
+new session with a new picture, whether that is so; only the second "done" ends the task. There is a stop, and limits on steps, time and
 cost.
 
 ## Run
@@ -65,9 +66,10 @@ docker run --rm --init --name skydive -e DEVICE=android -e ANDROID_ADDRESS=<phon
 
 ## Records
 
-`OUT_DIR/<id>/screen.mp4` is the recording, `task.json` the steps. Times per step: `wait_ms` (0.7 s for the screen to settle, at
-least 1.1 s between two pictures), `connect_ms` (new sessions only), `frame_ms` (until the next picture), `compare_ms` (with
-the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: so many actions in a row changed nothing.
+`OUT_DIR/<id>/screen.mp4` is the recording, `task.json` the steps. Times per step: `connect_ms` (new sessions only), `wait_ms`
+(0.7 s after an action, at least 1.1 s between two pictures), `frame_ms` (until a picture in which nothing moves, at most about
+2 s), `compare_ms` (with the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: so many actions in a row changed nothing. `said`:
+what the model answered instead of an action.
 
 ## Tests
 

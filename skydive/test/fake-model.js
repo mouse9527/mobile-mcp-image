@@ -1,6 +1,6 @@
 // Stands in for the realtime model, over the real protocol (WebSocket, just enough of RFC 6455 for one client that sends
 // whole frames). Every response.create is answered by the next entry of the script, after delayMs:
-//   {name, args} a tool call | {drop: true} the connection breaks | a function(picture) that returns one of these
+//   {name, args} a tool call | {text} words instead | {drop: true} the connection breaks | a function(picture) that returns one of these
 "use strict";
 const http = require("node:http");
 const crypto = require("node:crypto");
@@ -60,7 +60,8 @@ class FakeModel {
 		let a = this.script.shift() || { name: "give_up", args: { reason: "script over" } };
 		if (typeof a === "function") a = await a(image);
 		if (a.drop) return sock.destroy();
-		send({ type: "response.function_call_arguments.done", name: a.name, arguments: JSON.stringify(a.args) });
+		if (a.text) send({ type: "response.text.done", text: a.text });
+		else send({ type: "response.function_call_arguments.done", name: a.name, arguments: JSON.stringify(a.args) });
 		return send({ type: "response.done", response: { status: "completed", usage: this.usage } });
 	}
 

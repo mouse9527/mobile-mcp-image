@@ -7,14 +7,23 @@ const LEVEL = 32; // of 255: less is not a different pixel
 // typed about 40. A mouse pointer is 130 at each place, as much as a check mark: a device should leave it out of its pictures
 const SHARE = 0.00012;
 
+// starting ffmpeg takes longer than its work: one is always started ahead and waits for its picture
+const launch = () => spawn("ffmpeg", ["-v", "quiet", "-threads", "1", "-f", "jpeg_pipe", "-i", "-", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { stdio: ["pipe", "pipe", "ignore"] });
+let ready = null;
+
 // JPEG -> one byte of brightness per pixel
 const gray = (jpeg) => new Promise((resolve, reject) => {
-	const p = spawn("ffmpeg", ["-v", "error", "-threads", "1", "-f", "jpeg_pipe", "-i", "-", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { stdio: ["pipe", "pipe", "inherit"] });
+	const p = ready || launch();
+	ready = null;
 	const out = [];
 	p.stdout.on("data", (d) => out.push(d));
 	p.stdin.on("error", () => {}); // the exit code tells
 	p.on("error", reject);
-	p.on("close", (code) => (code === 0 ? resolve(Buffer.concat(out)) : reject(new Error("the picture cannot be decoded"))));
+	p.on("close", (code) => {
+		if (code !== 0) return reject(new Error("the picture cannot be decoded"));
+		ready = ready || launch();
+		return resolve(Buffer.concat(out));
+	});
 	p.stdin.end(jpeg);
 });
 

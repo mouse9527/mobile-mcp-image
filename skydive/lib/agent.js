@@ -8,11 +8,13 @@
 "use strict";
 const { Halt, StopControl } = require("./stop.js");
 const { RealtimeSession, ModelDown } = require("./model.js");
-const { tools, instructions, parseCall, effect } = require("./prompt.js");
+const { tools, instructions, parseCall, effect, CHECK } = require("./prompt.js");
 const { gray, same } = require("./compare.js");
 
 const TURNS_PER_SESSION = 20; // as far as one session was ever tested
 const SETTLE_MS = 700; // after an action, before the next picture
+const STEADY_MS = 250; // the picture has to be the same as this long before: what is sliding in is not where it will be
+const MOVING_MS = 2000; // but what never stops moving is taken as it is after so much more
 const FRAME_GAP_MS = 1100; // pictures closer than 1 s apart are dropped by the API
 const FRAME_TIMEOUT_MS = 10000;
 const MODEL_TIMEOUT_MS = 20000;
@@ -25,7 +27,7 @@ class Agent {
 	// model: {url, key, model}; onStep(record) after every step
 	constructor({ device, model, budget, goal, maxSteps, maxMs, onStep }) {
 		Object.assign(this, { device, model, budget, goal, maxSteps, onStep, stop: new StopControl(maxMs), session: null, acted: 0, history: [], bad: 0,
-			note: "", did: null, seen: null, still: 0 }); // did: the action just carried out; seen: the picture before it; still: actions in a row without a change
+			note: "", did: null, before: null, still: 0, claimed: false }); // did: the action just carried out; before: the picture before it; still: actions in a row without a change
 	}
 
 	dropSession() {
@@ -44,6 +46,23 @@ class Agent {
 		}
 	}
 
+	// the first picture from `due` on in which nothing moves
+	async steady(due, lap) {
+		const { stop } = this;
+		await stop.sleep(due - STEADY_MS - Date.now());
+		let frame = this.device.latestFrame() || await this.frame();
+		let seen = await stop.race(gray(frame.jpeg));
+		await stop.sleep(due - Date.now());
+		lap("wait_ms");
+		for (;;) {
+			await stop.sleep(frame.at + STEADY_MS - Date.now());
+			const next = await this.frame();
+			const now = next.jpeg === frame.jpeg ? seen : await stop.race(gray(next.jpeg));
+			if (same(seen, now) || Date.now() > due + MOVING_MS) return { frame: next, seen: now };
+			[frame, seen] = [next, now];
+		}
+	}
+
 	async ask(frame, note) {
 		const { stop, budget, session } = this;
 		const image = frame.jpeg.toString("base64");
@@ -54,7 +73,7 @@ class Agent {
 		const r = await stop.race(session.ask(text, image));
 		if (!budget.settle(paid, r.usage)) throw new Halt("error", "unusable token counts: the cost limit cannot be kept");
 		if (r.status && r.status !== "completed") throw new ModelDown(`response ${r.status}`);
-		return r.calls;
+		return r;
 	}
 
 	// a fresh picture for every try: after a reconnect the old one may be out of date
@@ -63,26 +82,24 @@ class Agent {
 		for (let failures = 0; ;) {
 			try {
 				if (this.session && this.session.turns >= TURNS_PER_SESSION) this.dropSession();
-				await stop.sleep(Math.max(this.acted + SETTLE_MS, this.session ? this.session.lastFrame + FRAME_GAP_MS : 0) - Date.now());
-				lap("wait_ms");
 				if (!this.session) {
 					this.session = new RealtimeSession({ ...this.model, timeoutMs: MODEL_TIMEOUT_MS, tools: tools(this.device.keys), instructions: instructions(this.goal, this.history.slice(-30).join("\n")) });
 					await stop.race(this.session.open());
 					lap("connect_ms");
 				}
-				const frame = await this.frame();
+				const { frame, seen } = await this.steady(Math.max(this.acted + SETTLE_MS, this.session.lastFrame + FRAME_GAP_MS), lap);
 				lap("frame_ms");
-				const seen = await stop.race(gray(frame.jpeg));
-				const still = !this.did ? this.still : same(this.seen, seen) ? this.still + 1 : 0;
+				const still = !this.did ? this.still : same(await stop.race(this.before), seen) ? this.still + 1 : 0;
 				lap("compare_ms");
-				const calls = await this.ask(frame, this.did ? effect(this.did, still) : this.note);
+				const { calls, text } = await this.ask(frame, this.did ? effect(this.did, still) : this.note);
 				lap("model_ms");
 				if (this.did && still) {
 					rec.unchanged = still;
 					this.history.push(`${this.history.pop()}（画面没有变化）`);
 				}
-				Object.assign(this, { seen, still, did: null });
-				return { frame, calls };
+				Object.assign(this, { still, did: null });
+				if (!calls.length) rec.said = text.slice(0, 300);
+				return { frame, seen, calls };
 			} catch (e) {
 				if (!(e instanceof ModelDown)) throw e;
 				lap("model_ms");
@@ -109,7 +126,7 @@ class Agent {
 		let from = t;
 		const lap = (k) => { const now = performance.now(); rec[k] = Math.round((rec[k] || 0) + now - from); from = now; };
 		try {
-			const { frame, calls } = await this.look(rec, lap);
+			const { frame, seen, calls } = await this.look(rec, lap);
 			const { action, why } = parseCall(calls, this.device.keys);
 			if (!action) {
 				rec.invalid = why;
@@ -119,10 +136,20 @@ class Agent {
 			}
 			this.bad = 0;
 			rec.action = action;
-			if (action.name === "done") throw new Halt("done", action.summary);
+			// "done" has to be said twice: the second time in a new session, which has not talked itself into it, on a new picture
+			if (action.name === "done") {
+				if (this.claimed) throw new Halt("done", action.summary);
+				this.dropSession();
+				Object.assign(this, { claimed: true, note: CHECK });
+				return;
+			}
+			this.claimed = false;
 			if (action.name === "give_up") throw new Halt("gave_up", action.reason);
 			this.stop.check();
 			from = performance.now();
+			const last = this.device.latestFrame(); // the screen may have changed since the model's picture was taken
+			this.before = !last || last.jpeg === frame.jpeg ? Promise.resolve(seen) : gray(last.jpeg);
+			this.before.catch(() => {}); // reported when it is used
 			await this.act(action, frame);
 			lap("act_ms");
 			this.acted = Date.now();

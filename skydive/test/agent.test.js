@@ -1,0 +1,91 @@
+// The loop alone, on a device that exists only here: a white picture with a black square that a tap makes slide to another
+// place, the way a phone opens a page. Only the model is fake otherwise.
+"use strict";
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
+const { Agent } = require("../lib/agent.js");
+const { Budget } = require("../lib/budget.js");
+const { gray } = require("../lib/compare.js");
+const { FakeModel } = require("./fake-model.js");
+
+const W = 540, H = 1200, STEPS = 12;
+const draw = (x) => execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `color=white:s=${W}x${H},drawbox=x=${x}:y=100:w=60:h=60:c=black:t=fill`, "-frames:v", "1", "-c:v", "mjpeg", "-f", "image2pipe", "-"]);
+const slide = Array.from({ length: STEPS + 1 }, (_, i) => draw(400 - 30 * i)); // from x = 400 to 40
+const model = new FakeModel();
+let url;
+before(async () => { url = await model.serve(); });
+after(() => model.close());
+
+// a tap on the left half starts the slide after 0.4 s, and it takes 0.9 s: measured on a real phone. Elsewhere nothing happens
+class Phone {
+	constructor({ restless = false } = {}) { Object.assign(this, { keys: ["back"], t0: null, taps: [], restless }); }
+	latestFrame() {
+		const p = this.t0 === null ? 0 : Math.min(1, Math.max(0, (Date.now() - this.t0 - 400) / 900));
+		const i = this.restless ? Math.floor(Date.now() / 100) % STEPS : Math.round(p * STEPS);
+		return { jpeg: slide[i], width: W, height: H, at: Date.now() };
+	}
+	async tap(x) { this.taps.push(x); if (x < W / 2 && this.t0 === null) this.t0 = Date.now(); }
+}
+async function run(script, { phone = new Phone(), ...options } = {}) {
+	const pictures = [], steps = [];
+	model.reset(script.map((a) => (image) => { pictures.push(image); return a; }), { delayMs: 300 });
+	const budget = new Budget({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agent-")), "ledger.jsonl"), maxCny: 5 });
+	const end = await new Agent({ device: phone, model: { url, key: "test", model: "fake" }, budget, goal: "把方块移到左边", maxSteps: 20, maxMs: 60000, onStep: (r) => steps.push(r), ...options }).run();
+	console.log(JSON.stringify({ end, texts: model.texts, steps }));
+	return { end, pictures, steps, phone };
+}
+const hit = { name: "tap", args: { point: [200, 100], target: "方块" } }, miss = { name: "tap", args: { point: [800, 100], target: "空白处" } };
+const done = { name: "done", args: { summary: "方块在左边" } };
+
+test("the model gets the picture after a slide, not one out of the middle; a tap that hits nothing is reported", async () => {
+	const { end, pictures, steps } = await run([hit, miss, miss, done, done]);
+	assert.equal(end.status, "done");
+	assert.ok(pictures[0].equals(slide[0]));
+	assert.ok(pictures[1].equals(slide[STEPS]), "at rest");
+	assert.match(model.texts[1], /^上一步已执行。/);
+	assert.match(model.texts[2], /^上一步点了 \(800,100\)，画面没有变化。/);
+	assert.match(model.texts[3], /已经连续 2 次/);
+	assert.deepEqual(steps.map((r) => r.unchanged), [undefined, undefined, 1, 2, undefined]);
+	assert.ok(steps[2].total_ms < 1600, `nothing moves, no longer wait: ${steps[2].total_ms} ms`);
+});
+
+test("a screen that never rests does not stop the loop", async () => {
+	const { end, steps } = await run([miss, done, done], { phone: new Phone({ restless: true }) });
+	assert.equal(end.status, "done");
+	assert.ok(steps[1].total_ms < 4500, `${steps[1].total_ms} ms`);
+});
+
+test("done too early: asked again in a new session, and it goes on", async () => {
+	const { end, steps, phone } = await run([miss, done, hit, done, done]);
+	assert.deepEqual([end.status, steps.length, model.asked, phone.taps.length], ["done", 5, 5, 2]);
+	assert.match(model.texts[2], /报告任务已完成，请核对/);
+	assert.doesNotMatch(model.texts[3], /核对/);
+	assert.match(model.texts[4], /报告任务已完成，请核对/);
+	assert.equal(model.sessions, 3);
+});
+
+test("really done: one more question, then it ends", async () => {
+	const { end, steps } = await run([hit, done, done]);
+	assert.deepEqual([end.status, end.reason, steps.length, model.asked], ["done", "方块在左边", 3, 3]);
+});
+
+test("an answer without an action is kept in the record", async () => {
+	const { end, steps } = await run([{ text: "已经好了" }, done, done]);
+	assert.equal(end.status, "done");
+	assert.deepEqual([steps[0].invalid, steps[0].said], ["没有调用工具", "已经好了"]);
+});
+
+test("time to decode a picture", async () => {
+	const times = [];
+	for (let i = 0; i < 8; i++) {
+		const t = performance.now();
+		await gray(slide[i]);
+		times.push(Math.round(performance.now() - t));
+		await new Promise((r) => setTimeout(r, 400));
+	}
+	console.log(`decode: ${times} ms; the first ones may include starting ffmpeg`);
+});

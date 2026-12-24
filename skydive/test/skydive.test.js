@@ -87,7 +87,7 @@ test("demo task: settings manager -> appearance -> all settings, over HTTP", asy
 	const see = (answer) => (image) => { titles.push(title()); keep(`demo/step-${titles.length}.jpg`, image); return answer; };
 	// about as slow as the real model was measured
 	model.reset([see(tap(MENU, "应用程序菜单")), see(tap(SETTINGS, "设置")), see(tap(MANAGER, "设置管理器")), see(tap(APPEARANCE, "外观")),
-		see(tap(ALL, "全部设置")), see({ name: "done", args: { summary: "打开过外观，已回到全部设置" } })], { delayMs: 1100 });
+		see(tap(ALL, "全部设置")), ...Array(2).fill(see({ name: "done", args: { summary: "打开过外观，已回到全部设置" } }))], { delayMs: 1100 });
 	const s = await service("demo");
 	try {
 		const { code, id } = await s.call("POST", "/tasks", { goal: "打开设置管理器，进入「外观」，再回到全部设置" });
@@ -100,7 +100,7 @@ test("demo task: settings manager -> appearance -> all settings, over HTTP", asy
 		const t = await s.finish(id);
 		console.log(JSON.stringify({ titles, ...t }, null, 1));
 		assert.equal(t.status, "done");
-		assert.equal(t.steps.length, 6);
+		assert.equal(t.steps.length, 7); // the last one checks "done"
 		for (const r of t.steps.slice(0, 5)) for (const k of ["wait_ms", "frame_ms", "compare_ms", "model_ms", "act_ms", "total_ms"]) assert.ok(Number.isFinite(r[k]), `${k} in step ${r.step}`);
 		assert.ok(seconds(path.join(s.out, id, "screen.mp4")) > 5, "there is a recording");
 		assert.match(titles[3], /设置/);
@@ -113,7 +113,7 @@ test("demo task: settings manager -> appearance -> all settings, over HTTP", asy
 test("the model is told when an action changed nothing, and only then", async () => {
 	const blank = tap([360, 1000], "空白处");
 	// the first tap may take the focus away from the window of the test before, which is a change
-	model.reset([blank, blank, blank, tap(MENU, "应用程序菜单"), { name: "key", args: { name: "escape" } }, { name: "done", args: { summary: "" } }]);
+	model.reset([blank, blank, blank, tap(MENU, "应用程序菜单"), { name: "key", args: { name: "escape" } }, ...Array(2).fill({ name: "done", args: { summary: "" } })]);
 	const s = await service("unchanged");
 	try {
 		const t = await s.finish((await s.call("POST", "/tasks", { goal: "点空白处，再打开菜单" })).id);
