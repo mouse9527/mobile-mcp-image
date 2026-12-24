@@ -109,7 +109,7 @@ function gone() {
 test("demo task: settings -> display -> back, over HTTP", async () => {
 	link();
 	adb("shell", "am", "force-stop", "com.android.settings");
-	const up = { name: "swipe", args: { from: [500, 800], to: [500, 300] } };
+	const swipe = (from, to) => ({ name: "swipe", args: { from: [500, from], to: [500, to] } });
 	const seen = []; // what each picture given to the model showed, as far as the phone still shows it now
 	let been = false;
 	// a slow emulator has not always drawn the page when the picture is taken; what counts is the picture, so then look again
@@ -121,7 +121,7 @@ test("demo task: settings -> display -> back, over HTTP", async () => {
 		const fresh = await alike(image, now);
 		const page = !fresh ? "?" : act.endsWith("/.Settings") ? "settings" : act.endsWith("/.SubSettings") && list.some((e) => e.text === "深色主题") ? "display" : "other";
 		seen.push(page);
-		const tapOn = (text) => { const e = list.find((x) => x.text === text); return e ? { name: "tap", args: { point: [e.x, e.y], target: text } } : up; };
+		const tapOn = (text) => { const e = list.find((x) => x.text === text); return !e || e.y > 900 ? swipe(700, 400) : e.y < 220 ? swipe(400, 600) : { name: "tap", args: { point: [e.x, e.y], target: text } }; }; // 220: below the header, things scroll under it
 		if (!fresh) return { name: "tap", args: { point: [500, 5], target: "状态栏空白处" } }; // does nothing
 		if (page === "display") { been = true; return { name: "key", args: { name: "back" } }; }
 		if (page === "settings") return been ? { name: "done", args: { summary: "进过显示，已返回设置" } } : tapOn("显示");
