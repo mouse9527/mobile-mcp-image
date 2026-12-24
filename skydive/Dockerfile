@@ -4,7 +4,7 @@ FROM docker.io/library/node:22.23.3-trixie-slim@sha256:154ba2f4d6fec323d28e4f4bb
 RUN rm -f /etc/dpkg/dpkg.cfg.d/docker \
  && apt-get update && apt-get install -y --no-install-recommends \
       xvfb xdotool ffmpeg tini dbus curl locales fonts-dejavu-core fonts-wqy-zenhei adwaita-icon-theme librsvg2-common \
-      xfce4-session xfce4-panel xfce4-settings xfdesktop4 xfwm4 xterm \
+      xfce4-session xfce4-panel xfce4-settings xfdesktop4 xfwm4 xfce4-appfinder xfce4-terminal thunar xterm \
  && rm -rf /var/lib/apt/lists/* \
  && sed -i 's/^# *zh_CN.UTF-8/zh_CN.UTF-8/' /etc/locale.gen && locale-gen
 ENV LANG=zh_CN.UTF-8 OUT_DIR=/work
