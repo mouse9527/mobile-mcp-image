@@ -27,8 +27,8 @@ class Phone {
 	latestFrame() {
 		const p = this.t0 === null ? 0 : Math.min(1, Math.max(0, (Date.now() - this.t0 - 400) / 900));
 		const i = this.restless ? Math.floor(Date.now() / 100) % STEPS : Math.round(p * STEPS);
-		const over = this.t0 === null ? 0 : Date.now() - this.t0 - 1300; // the icon rolls for 0.6 s after the slide
-		if (!this.restless && over > 0 && over < 600) return { jpeg: rolling[Math.floor(over / 150)], width: W, height: H, at: Date.now() };
+		const over = this.t0 === null ? 0 : Date.now() - this.t0 - 1300; // the icon rolls for 0.4 s after the slide
+		if (!this.restless && over > 0 && over < 400) return { jpeg: rolling[Math.floor(over / 100)], width: W, height: H, at: Date.now() };
 		return { jpeg: slide[i], width: W, height: H, at: Date.now() };
 	}
 	async tap(x) { this.taps.push(x); if (x < W / 2 && this.t0 === null) this.t0 = Date.now(); }
