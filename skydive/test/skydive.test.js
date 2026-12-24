@@ -1,0 +1,148 @@
+// Runs inside the container, on the real virtual desktop; only the model is fake. Pictures and recordings go to OUT_DIR.
+"use strict";
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn, execFileSync } = require("node:child_process");
+const { Device } = require("../devices/x11.js");
+const { FakeModel } = require("./fake-model.js");
+
+const OUT = process.env.OUT_DIR, W = 720, H = 1184;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const model = new FakeModel();
+let url;
+before(async () => { url = await model.serve(); });
+after(() => model.close());
+
+const keep = (name, jpeg) => { fs.mkdirSync(path.dirname(path.join(OUT, name)), { recursive: true }); fs.writeFileSync(path.join(OUT, name), jpeg); };
+const gray = (jpeg) => execFileSync("ffmpeg", ["-v", "error", "-i", "-", "-vf", "scale=180:296", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { input: jpeg });
+// share of the picture that differs
+function changed(a, b) {
+	const x = gray(a), y = gray(b);
+	let n = 0;
+	for (let i = 0; i < x.length; i++) if (Math.abs(x[i] - y[i]) > 16) n++;
+	return n / x.length;
+}
+// of the window in front; "" when there is none
+const title = () => { try { return execFileSync("xdotool", ["getactivewindow", "getwindowname"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
+const tap = ([x, y], target) => ({ name: "tap", args: { point: [Math.round((x / W) * 1000), Math.round((y / H) * 1000)], target } });
+
+// the places the demo taps, in pixels
+const MENU = [40, 13], SETTINGS = [60, 100], MANAGER = [250, 100], APPEARANCE = [150, 300], ALL = [100, 700];
+
+test("device: a running stream of pictures; a tap changes the next one; text arrives", async () => {
+	const d = new Device();
+	d.start();
+	const next = async (since = Date.now()) => { while (!d.latestFrame() || d.latestFrame().at < since) await sleep(20); return d.latestFrame(); };
+	try {
+		const seen = new Set();
+		await next();
+		for (const end = Date.now() + 5000; Date.now() < end; await sleep(50)) seen.add(d.latestFrame().at);
+		assert.ok(seen.size >= 8, `${seen.size} pictures in 5 s`);
+
+		const first = await next();
+		const same = await next();
+		keep("device/1-before.jpg", first.jpeg);
+		assert.ok(changed(first.jpeg, same.jpeg) < 0.002, "still without a tap");
+		await d.tap(...MENU);
+		const opened = await next(Date.now() + 700);
+		keep("device/2-after-tap.jpg", opened.jpeg);
+		assert.ok(changed(first.jpeg, opened.jpeg) > 0.01, `a tap changes the picture: ${changed(first.jpeg, opened.jpeg)}`);
+		await d.key("escape");
+
+		const typed = path.join(OUT, "device/typed.txt"), text = "Skydive 设置 外观 123";
+		const term = spawn("xterm", ["-u8", "-fa", "WenQuanYi Zen Hei Mono", "-e", "sh", "-c", `read -r l; printf %s "$l" > ${typed}`]);
+		await sleep(2000);
+		await d.type(text);
+		keep("device/3-typed.jpg", (await next(Date.now() + 700)).jpeg);
+		await d.key("enter");
+		await sleep(500);
+		term.kill();
+		assert.equal(fs.readFileSync(typed, "utf8"), text);
+	} finally { d.stop(); }
+});
+
+// starts the service as its own process
+async function service(name, env = {}) {
+	const out = path.join(OUT, name);
+	const p = spawn(process.execPath, [path.join(__dirname, "../server.js")], { env: { ...process.env, REALTIME_URL: url, REALTIME_KEY: "test", OUT_DIR: out, PORT: "0", ...env }, stdio: ["ignore", "pipe", "inherit"] });
+	const port = await new Promise((r) => p.stdout.on("data", (d) => { const m = /"listening":(\d+)/.exec(d); if (m) r(m[1]); }));
+	const call = async (method, where, body) => {
+		const res = await fetch(`http://127.0.0.1:${port}${where}`, { method, body: body && JSON.stringify(body) });
+		return { code: res.status, ...(await res.json()) };
+	};
+	const finish = async (id) => { for (;;) { const t = await call("GET", `/tasks/${id}`); if (t.status !== "running") return t; await sleep(100); } };
+	return { out, call, finish, close: () => new Promise((r) => { p.on("exit", r); p.kill("SIGTERM"); }) };
+}
+const seconds = (file) => Number(execFileSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file], { encoding: "utf8" }));
+
+test("demo task: settings manager -> appearance -> all settings, over HTTP", async () => {
+	const titles = [];
+	const see = (answer) => (image) => { titles.push(title()); keep(`demo/step-${titles.length}.jpg`, image); return answer; };
+	// about as slow as the real model was measured
+	model.reset([see(tap(MENU, "应用程序菜单")), see(tap(SETTINGS, "设置")), see(tap(MANAGER, "设置管理器")), see(tap(APPEARANCE, "外观")),
+		see(tap(ALL, "全部设置")), see({ name: "done", args: { summary: "打开过外观，已回到全部设置" } })], { delayMs: 1100 });
+	const s = await service("demo");
+	try {
+		const { code, id } = await s.call("POST", "/tasks", { goal: "打开设置管理器，进入「外观」，再回到全部设置" });
+		assert.equal(code, 201);
+		assert.equal((await s.call("POST", "/tasks", { goal: "另一个" })).code, 409);
+		await sleep(4000);
+		const half = await s.call("GET", `/tasks/${id}`);
+		assert.equal(half.status, "running");
+		assert.ok(half.steps.length > 0, "progress can be read while it runs");
+		const t = await s.finish(id);
+		console.log(JSON.stringify({ titles, ...t }, null, 1));
+		assert.equal(t.status, "done");
+		assert.equal(t.steps.length, 6);
+		for (const r of t.steps.slice(0, 5)) for (const k of ["wait_ms", "frame_ms", "model_ms", "act_ms", "total_ms"]) assert.ok(Number.isFinite(r[k]), `${k} in step ${r.step}`);
+		assert.ok(seconds(path.join(s.out, id, "screen.mp4")) > 5, "there is a recording");
+		assert.match(titles[3], /设置/);
+		assert.match(titles[4], /外观/);
+		assert.equal(titles[5], titles[3]);
+	} finally { await s.close(); }
+});
+
+test("stop: ends a running task at once, nothing is asked or done afterwards; a broken connection does not end it", async () => {
+	model.reset([{ drop: true }, ...Array(50).fill(tap([360, 900], "空白处"))]);
+	const s = await service("stop");
+	try {
+		const { id } = await s.call("POST", "/tasks", { goal: "一直点" });
+		await sleep(7000);
+		const t0 = Date.now();
+		const t = await s.call("POST", `/tasks/${id}/stop`);
+		assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
+		assert.equal(t.status, "stopped");
+		assert.equal(model.sessions, 2, "reconnected");
+		assert.ok(t.steps.filter((r) => r.act_ms !== undefined).length >= 2);
+		const { asked } = model;
+		await sleep(2500);
+		assert.equal(model.asked, asked);
+		assert.equal((await s.call("GET", `/tasks/${id}`)).steps.length, t.steps.length);
+	} finally { await s.close(); }
+});
+
+test("limits: steps; cost, over all tasks", async () => {
+	const usage = { input_tokens: 60000, output_tokens: 30, input_tokens_details: {}, output_tokens_details: { text_tokens: 30 } }; // CNY 0.09
+	model.reset(Array(50).fill({ name: "key", args: { name: "escape" } }), { usage });
+	const s = await service("limits", { MAX_CNY: "1" });
+	const run = async (body) => s.finish((await s.call("POST", "/tasks", body)).id);
+	try {
+		const a = await run({ goal: "一", max_steps: 1 });
+		assert.deepEqual([a.status, a.reason, model.asked], ["stopped", "step limit", 1]);
+		const b = await run({ goal: "二" });
+		assert.deepEqual([b.status, b.reason], ["stopped", "cost limit"]);
+		assert.ok(a.cost_cny + b.cost_cny <= 1 && model.asked < 11, `${a.cost_cny} + ${b.cost_cny}, ${model.asked} requests`);
+		const { asked } = model;
+		const c = await run({ goal: "三" });
+		assert.deepEqual([c.reason, model.asked], ["cost limit", asked], "nothing is asked once it is used up");
+	} finally { await s.close(); }
+});
+
+test("handshake.js", async () => {
+	model.reset([]);
+	const p = spawn(process.execPath, [path.join(__dirname, "../handshake.js")], { env: { ...process.env, REALTIME_URL: url, REALTIME_KEY: "test" }, stdio: "inherit" });
+	assert.equal(await new Promise((r) => p.on("exit", r)), 0);
+	assert.deepEqual([model.sessions, model.asked], [1, 0]);
+});
