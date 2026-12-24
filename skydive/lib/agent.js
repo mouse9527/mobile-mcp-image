@@ -130,9 +130,10 @@ class Agent {
 			if (!action) {
 				rec.invalid = why;
 				if (++this.bad >= BAD_ANSWERS) throw new Halt("gave_up", `模型连续 ${this.bad} 次没有给出能执行的动作（${why}）${rec.said ? `，最后说的是「${rec.said}」` : ""}`);
-				// said plainly once; if that does not help, a new session: this one goes on repeating itself
+				// never the same question twice: told plainly; then a new session that knows nothing of it, as this one goes on repeating
+				// itself; then another one, told plainly
 				if (this.bad > 1) this.dropSession();
-				this.note = `${retry(why, rec.said)}${this.claimed !== null ? check(this.claimed) : ""}`;
+				this.note = `${this.bad === 2 ? "" : retry(why, rec.said)}${this.claimed !== null ? check(this.claimed) : ""}`;
 				return;
 			}
 			this.bad = 0;

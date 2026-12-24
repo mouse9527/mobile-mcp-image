@@ -100,7 +100,7 @@ test("only words: said more plainly, then a new session, and it goes on from the
 	const { end, steps, phone } = await run([miss, words, words, hit, done, done]);
 	assert.deepEqual([end.status, steps.length, phone.taps.length, model.asked], ["done", 6, 2, 6]);
 	assert.match(model.texts[2], /只说「点击“方块”。」没有任何效果。现在看最新画面，直接调用工具/);
-	assert.match(model.texts[3], /直接调用工具/);
+	assert.match(model.texts[3], /^新画面/, "a fresh start");
 	assert.equal(model.sessions, 3, "the second is for the question after two answers in words, the third checks done");
 	assert.match(model.prompts[1], /已经做过的[^]*空白处/, "the new session knows what was done");
 });
@@ -108,6 +108,7 @@ test("only words: said more plainly, then a new session, and it goes on from the
 test("only words, always: it ends, says so, and every question is paid for", async () => {
 	const { end, steps, phone, cost } = await run(Array(10).fill({ text: "点击“方块”。" }));
 	assert.deepEqual([end.status, steps.length, model.asked, model.sessions, phone.taps.length], ["gave_up", 4, 4, 3, 0]);
+	assert.deepEqual(model.texts.map((x) => /直接调用工具/.test(x)), [false, true, false, true]);
 	assert.match(end.reason, /连续 4 次没有给出能执行的动作（没有调用工具），最后说的是「点击“方块”。」/);
 	const one = (1000 * 1.5 + 7 * 4.5 + 30 * 4.5) / 1e6; // the usage the fake model reports, at the list price
 	assert.ok(Math.abs(cost - 4 * one) < 1e-6, `CNY ${cost}`);
