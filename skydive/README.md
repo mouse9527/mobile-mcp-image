@@ -14,7 +14,8 @@ goal / stop --HTTP--> server.js -- lib/agent.js <--WebSocket--> realtime model
 The first device is a throw-away virtual desktop in the same container. Another device is another file in `devices/` with the
 same few functions (listed at the top of `lib/agent.js`), chosen with `DEVICE`.
 
-**There is no protection against wrong taps.** What the model says is done. There is a stop, and limits on steps, time and
+**There is no protection against wrong taps.** What the model says is done. If the picture did not change after an action, the
+model is told so with the next picture, nothing more (`lib/compare.js`). There is a stop, and limits on steps, time and
 cost.
 
 ## Run
@@ -44,8 +45,8 @@ A request is sent only if the most it can cost (about CNY 0.3) still fits under 
 ## Records
 
 `OUT_DIR/<id>/screen.mp4` is the recording, `task.json` the steps. Times per step: `wait_ms` (0.7 s for the screen to settle, at
-least 1.1 s between two pictures), `connect_ms` (new sessions only), `frame_ms` (until the next picture), `model_ms`, `act_ms`,
-`total_ms`.
+least 1.1 s between two pictures), `connect_ms` (new sessions only), `frame_ms` (until the next picture), `compare_ms` (with
+the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: so many actions in a row changed nothing.
 
 ## Tests
 

@@ -19,8 +19,8 @@ class Device {
 	start() {
 		const [width, height] = execFileSync("xdotool", ["getdisplaygeometry"], { encoding: "utf8" }).trim().split(" ").map(Number);
 		Object.assign(this, { width, height });
-		// one thread and passthrough: no picture is held back in the encoder
-		this.grab = spawn("ffmpeg", ["-v", "error", "-probesize", "32", "-f", "x11grab", "-framerate", FPS, "-video_size", `${width}x${height}`, "-i", process.env.DISPLAY,
+		// one thread and passthrough: no picture is held back in the encoder. Without the mouse pointer, see ../lib/compare.js
+		this.grab = spawn("ffmpeg", ["-v", "error", "-probesize", "32", "-f", "x11grab", "-draw_mouse", "0", "-framerate", FPS, "-video_size", `${width}x${height}`, "-i", process.env.DISPLAY,
 			"-threads", "1", "-c:v", "mjpeg", "-q:v", "5", "-fps_mode", "passthrough", "-flush_packets", "1", "-f", "image2pipe", "-"].map(String), { stdio: ["ignore", "pipe", "inherit"] });
 		let buf = Buffer.alloc(0);
 		this.grab.stdout.on("data", (d) => {

@@ -10,7 +10,7 @@ RUN rm -f /etc/dpkg/dpkg.cfg.d/docker \
 ENV LANG=zh_CN.UTF-8 OUT_DIR=/work
 WORKDIR /app
 COPY . .
-RUN install -d -o node /work && install -d -m 1777 /tmp/.X11-unix
+RUN cp xfce/*.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/ && install -d -o node /work && install -d -m 1777 /tmp/.X11-unix
 USER node
 ENTRYPOINT ["tini", "--", "/app/desktop.sh"]
 CMD ["node", "server.js"]

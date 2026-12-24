@@ -24,7 +24,7 @@ function parse(buf) {
 }
 
 class FakeModel {
-	reset(script, { delayMs = 0, usage = USAGE } = {}) { Object.assign(this, { script: [...script], delayMs, usage, asked: 0, sessions: 0 }); }
+	reset(script, { delayMs = 0, usage = USAGE } = {}) { Object.assign(this, { script: [...script], delayMs, usage, asked: 0, sessions: 0, texts: [] }); }
 
 	async serve() {
 		this.reset([]);
@@ -46,6 +46,7 @@ class FakeModel {
 					const ev = JSON.parse(f.data.toString());
 					// what a real handshake through a gateway returned for modalities: ["text"]
 					if (ev.type === "session.update") send({ type: "session.updated", session: { ...ev.session, modalities: ["text", "audio"], output_modalities: ["text"] } });
+					if (ev.type === "conversation.item.create") this.texts.push(ev.item.content[0].text);
 					if (ev.type === "input_image_buffer.append") image = Buffer.from(ev.image, "base64");
 					if (ev.type === "response.create") { this.asked++; setTimeout(() => this.answer(send, sock, image), this.delayMs); }
 				}

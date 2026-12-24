@@ -101,12 +101,57 @@ test("demo task: settings manager -> appearance -> all settings, over HTTP", asy
 		console.log(JSON.stringify({ titles, ...t }, null, 1));
 		assert.equal(t.status, "done");
 		assert.equal(t.steps.length, 6);
-		for (const r of t.steps.slice(0, 5)) for (const k of ["wait_ms", "frame_ms", "model_ms", "act_ms", "total_ms"]) assert.ok(Number.isFinite(r[k]), `${k} in step ${r.step}`);
+		for (const r of t.steps.slice(0, 5)) for (const k of ["wait_ms", "frame_ms", "compare_ms", "model_ms", "act_ms", "total_ms"]) assert.ok(Number.isFinite(r[k]), `${k} in step ${r.step}`);
 		assert.ok(seconds(path.join(s.out, id, "screen.mp4")) > 5, "there is a recording");
 		assert.match(titles[3], /设置/);
 		assert.match(titles[4], /外观/);
 		assert.equal(titles[5], titles[3]);
+		assert.ok(model.texts.every((x) => !x.includes("没有变化")), model.texts.join("\n"));
 	} finally { await s.close(); }
+});
+
+test("the model is told when an action changed nothing, and only then", async () => {
+	const blank = tap([360, 1000], "空白处");
+	// the first tap takes the focus away from the window of the test before: that is a change
+	model.reset([blank, blank, blank, tap(MENU, "应用程序菜单"), { name: "key", args: { name: "escape" } }, { name: "done", args: { summary: "" } }]);
+	const s = await service("unchanged");
+	try {
+		const t = await s.finish((await s.call("POST", "/tasks", { goal: "点空白处，再打开菜单" })).id);
+		console.log(model.texts.join("\n"));
+		assert.equal(t.status, "done");
+		const [first, , once, twice, menu, closed] = model.texts;
+		assert.doesNotMatch(first, /上一步/);
+		assert.match(once, /上一步点了 \(500,845\)，画面没有变化。新画面/);
+		assert.match(twice, /画面没有变化。已经连续 2 次操作后画面没有变化。/);
+		for (const x of [menu, closed]) assert.doesNotMatch(x, /没有变化/);
+		assert.deepEqual(t.steps.map((r) => r.unchanged), [undefined, undefined, 1, 2, undefined, undefined]);
+	} finally { await s.close(); }
+});
+
+test("every icon of the bottom bar and the desktop does something", async () => {
+	const d = new Device();
+	d.start();
+	const next = async (wait) => { const since = Date.now() + wait; while (!d.latestFrame() || d.latestFrame().at < since) await sleep(20); return gray(d.latestFrame().jpeg); };
+	const windows = () => execFileSync("xdotool", ["search", "--onlyvisible", "--name", "."], { encoding: "utf8" }).split("\n").filter(Boolean);
+	try {
+		const old = windows();
+		// "show desktop" comes last: it hides the windows, and is the only one that opens none
+		for (const [name, x, y] of [["terminal", 288, 1160], ["files", 336, 1160], ["browser", 384, 1160], ["finder", 432, 1160], ["folder", 488, 1160], ["home", 61, 68], ["disk", 61, 170], ["desktop", 232, 1160]]) {
+			execFileSync("xdotool", ["mousemove", x, y].map(String)); // so that highlight and tooltip are there before
+			const a = await next(1000);
+			await d.tap(x, y);
+			const b = await next(2000);
+			keep(`icons/${name}.jpg`, d.latestFrame().jpeg);
+			let n = 0;
+			for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 16) n++;
+			console.log(`${name}: ${(100 * n / a.length).toFixed(1)} % of the picture changed`);
+			const opened = windows().filter((w) => !old.includes(w));
+			if (name !== "desktop") assert.ok(n / a.length > 0.01 && opened.length > 0, `${name}: ${n} pixels, ${opened.length} windows`);
+			await d.key("escape");
+			for (const w of windows().filter((v) => !old.includes(v))) try { execFileSync("xdotool", ["windowclose", w], { stdio: "ignore" }); } catch { /* gone */ }
+			await sleep(500);
+		}
+	} finally { d.stop(); }
 });
 
 test("stop: ends a running task at once, nothing is asked or done afterwards; a broken connection does not end it", async () => {

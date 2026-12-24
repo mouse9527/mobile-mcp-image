@@ -7,7 +7,8 @@
 "use strict";
 const { Halt, StopControl } = require("./stop.js");
 const { RealtimeSession, ModelDown } = require("./model.js");
-const { tools, instructions, parseCall } = require("./prompt.js");
+const { tools, instructions, parseCall, effect } = require("./prompt.js");
+const { gray, same } = require("./compare.js");
 
 const TURNS_PER_SESSION = 20; // as far as one session was ever tested
 const SETTLE_MS = 700; // after an action, before the next picture
@@ -22,7 +23,8 @@ const SWIPE_MS = 300;
 class Agent {
 	// model: {url, key, model}; onStep(record) after every step
 	constructor({ device, model, budget, goal, maxSteps, maxMs, onStep }) {
-		Object.assign(this, { device, model, budget, goal, maxSteps, onStep, stop: new StopControl(maxMs), session: null, acted: 0, history: [], note: "", bad: 0 });
+		Object.assign(this, { device, model, budget, goal, maxSteps, onStep, stop: new StopControl(maxMs), session: null, acted: 0, history: [], bad: 0,
+			note: "", did: null, seen: null, still: 0 }); // did: the action just carried out; seen: the picture before it; still: actions in a row without a change
 	}
 
 	dropSession() {
@@ -41,11 +43,11 @@ class Agent {
 		}
 	}
 
-	async ask(frame) {
+	async ask(frame, note) {
 		const { stop, budget, session } = this;
 		const image = frame.jpeg.toString("base64");
 		if (image.length > MAX_IMAGE_B64) throw new Halt("error", "picture too large for the model");
-		const text = `${this.note}新画面见最新截图，请做下一步。`;
+		const text = `${note}新画面见最新截图，请做下一步。`;
 		const paid = budget.reserve(session.most(text));
 		if (!paid) throw new Halt("stopped", "cost limit");
 		const r = await stop.race(session.ask(text, image));
@@ -69,8 +71,16 @@ class Agent {
 				}
 				const frame = await this.frame();
 				lap("frame_ms");
-				const calls = await this.ask(frame);
+				const seen = await stop.race(gray(frame.jpeg));
+				const still = !this.did ? this.still : same(this.seen, seen) ? this.still + 1 : 0;
+				lap("compare_ms");
+				const calls = await this.ask(frame, this.did ? effect(this.did, still) : this.note);
 				lap("model_ms");
+				if (this.did && still) {
+					rec.unchanged = still;
+					this.history.push(`${this.history.pop()}（画面没有变化）`);
+				}
+				Object.assign(this, { seen, still, did: null });
 				return { frame, calls };
 			} catch (e) {
 				if (!(e instanceof ModelDown)) throw e;
@@ -115,7 +125,7 @@ class Agent {
 			await this.act(action, frame);
 			lap("act_ms");
 			this.acted = Date.now();
-			this.note = "上一步已执行。";
+			this.did = action;
 			this.history.push(`${n}. ${JSON.stringify(action)}`);
 		} finally {
 			rec.total_ms = Math.round(performance.now() - t);

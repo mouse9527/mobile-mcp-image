@@ -20,6 +20,13 @@ const instructions = (goal, progress) => `你在操作一台设备的屏幕。�
 
 任务：${goal}${progress ? `\n\n已经做过的（接着做，不要从头来）：\n${progress}` : ""}`;
 
+// what the last action did to the picture; still: how many actions in a row changed nothing. Facts only, no advice
+function effect(action, still) {
+	if (!still) return "上一步已执行。";
+	const did = { tap: () => `点了 (${action.point})`, swipe: () => `从 (${action.from}) 滑到 (${action.to})`, type: () => `输入了「${action.text}」`, key: () => `按了 ${action.key}` }[action.name]();
+	return `上一步${did}，画面没有变化。${still > 1 ? `已经连续 ${still} 次操作后画面没有变化。` : ""}`;
+}
+
 const isPoint = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isFinite(n) && n >= 0 && n <= 1000);
 const isText = (v) => typeof v === "string" && v.trim() !== "";
 
@@ -41,4 +48,4 @@ function parseCall(calls, keys) {
 	}
 }
 
-module.exports = { tools, instructions, parseCall };
+module.exports = { tools, instructions, parseCall, effect };

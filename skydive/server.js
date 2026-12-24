@@ -30,7 +30,7 @@ const tasks = new Map();
 let current = null; // {task, agent, ended}
 
 const median = (list) => list.sort((a, b) => a - b)[Math.floor(list.length / 2)];
-const TIMES = ["wait_ms", "frame_ms", "model_ms", "act_ms", "total_ms"];
+const TIMES = ["wait_ms", "frame_ms", "compare_ms", "model_ms", "act_ms", "total_ms"];
 
 function start({ goal, max_steps, max_seconds }) {
 	const id = new Date().toISOString().replace(/\D/g, "").slice(0, 17), dir = path.join(OUT, id);
