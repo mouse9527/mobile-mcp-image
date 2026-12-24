@@ -111,16 +111,15 @@ test("demo task: settings -> display -> back, over HTTP", async () => {
 	adb("shell", "am", "force-stop", "com.android.settings");
 	const up = { name: "swipe", args: { from: [500, 800], to: [500, 300] } };
 	const seen = []; // what each picture given to the model showed, as far as the phone still shows it now
-	const settings = (t) => t.has("电池") && t.has("存储"), display = (t) => t.has("深色主题") && !t.has("电池");
 	let been = false;
 	// a slow emulator has not always drawn the page when the picture is taken; what counts is the picture, so then look again
 	const look = async (image) => {
 		link();
-		const list = texts(), t = new Set(list.map((e) => e.text));
+		const list = texts(), act = front();
 		keep(`android/step-${seen.length + 1}.jpg`, image);
 		const now = adb("exec-out", "screencap", "-p");
 		const fresh = await alike(image, now);
-		const page = !fresh ? "?" : settings(t) ? "settings" : display(t) ? "display" : "other";
+		const page = !fresh ? "?" : act.endsWith("/.Settings") ? "settings" : act.endsWith("/.SubSettings") && list.some((e) => e.text === "深色主题") ? "display" : "other";
 		seen.push(page);
 		const tapOn = (text) => { const e = list.find((x) => x.text === text); return e ? { name: "tap", args: { point: [e.x, e.y], target: text } } : up; };
 		if (!fresh) return { name: "tap", args: { point: [500, 5], target: "状态栏空白处" } }; // does nothing
