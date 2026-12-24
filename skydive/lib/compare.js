@@ -9,7 +9,7 @@ const SHARE = 0.00012;
 
 // JPEG -> one byte of brightness per pixel
 const gray = (jpeg) => new Promise((resolve, reject) => {
-	const p = spawn("ffmpeg", ["-v", "error", "-i", "-", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { stdio: ["pipe", "pipe", "inherit"] });
+	const p = spawn("ffmpeg", ["-v", "error", "-threads", "1", "-f", "jpeg_pipe", "-i", "-", "-pix_fmt", "gray", "-f", "rawvideo", "-"], { stdio: ["pipe", "pipe", "inherit"] });
 	const out = [];
 	p.stdout.on("data", (d) => out.push(d));
 	p.stdin.on("error", () => {}); // the exit code tells

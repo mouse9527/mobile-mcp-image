@@ -4,6 +4,7 @@
 //   keys                            names key() understands
 //   latestFrame()                   {jpeg, width, height, at} the newest picture of a running stream (at: ms), or null
 //   tap(x, y)  swipe(from, to, ms)  type(text)  key(name)      in pixels of that picture
+// server.js also needs start(), stop() (connect and leave, around every task) and record(file)
 "use strict";
 const { Halt, StopControl } = require("./stop.js");
 const { RealtimeSession, ModelDown } = require("./model.js");

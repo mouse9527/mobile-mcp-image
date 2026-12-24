@@ -17,6 +17,7 @@ class Device {
 	}
 
 	start() {
+		this.frame = null;
 		const [width, height] = execFileSync("xdotool", ["getdisplaygeometry"], { encoding: "utf8" }).trim().split(" ").map(Number);
 		Object.assign(this, { width, height });
 		// one thread and passthrough: no picture is held back in the encoder. Without the mouse pointer, see ../lib/compare.js

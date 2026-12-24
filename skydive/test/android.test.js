@@ -1,0 +1,138 @@
+// Runs in the container against a real Android (an emulator in CI), reached as a phone is: ANDROID_ADDRESS, ADB_VENDOR_KEYS.
+// Only the model is fake; it finds the texts it taps in the accessibility tree. The phone has to be set to Chinese.
+"use strict";
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawn, execFileSync } = require("node:child_process");
+const { Device } = require("../devices/android.js");
+const { gray, same } = require("../lib/compare.js");
+const { FakeModel } = require("./fake-model.js");
+
+const OUT = process.env.OUT_DIR, PHONE = process.env.ANDROID_ADDRESS;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const adb = (...args) => execFileSync("adb", ["-s", PHONE, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30000 });
+const keep = (name, jpeg) => { fs.mkdirSync(path.dirname(path.join(OUT, name)), { recursive: true }); fs.writeFileSync(path.join(OUT, name), jpeg); };
+const link = () => { execFileSync("adb", ["connect", PHONE]); adb("wait-for-device"); };
+const model = new FakeModel();
+let url;
+before(async () => { url = await model.serve(); });
+after(() => model.close());
+
+// [{text, x, y}] of what can be read on the screen, places in 0-1000
+function texts() {
+	let xml = "";
+	try { xml = adb("exec-out", "sh", "-c", "'uiautomator dump /data/local/tmp/ui.xml >/dev/null; cat /data/local/tmp/ui.xml; rm /data/local/tmp/ui.xml'"); } catch { /* moving */ }
+	const [, W, H] = /(\d+)x(\d+)\s*$/.exec(adb("shell", "wm", "size"));
+	return [...xml.matchAll(/ text="([^"]*)".*? bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)].filter((m) => m[1])
+		.map(([, text, a, b, c, d]) => ({ text, x: Math.round(((+a + +c) / 2 / W) * 1000), y: Math.round(((+b + +d) / 2 / H) * 1000) }));
+}
+const front = () => (/ResumedActivity[^\n]*? ([\w.]+\/[\w.$]+)/.exec(adb("shell", "dumpsys", "activity", "activities")) || [])[1] || "";
+
+test("device: connects, streams, taps; text arrives, Chinese too", async () => {
+	const d = new Device();
+	const t0 = Date.now();
+	await d.start();
+	console.log(`connected in ${Date.now() - t0} ms, picture ${d.width}x${d.height}`);
+	try {
+		await sleep(1000);
+		const home = d.latestFrame();
+		keep("device/1-home.jpg", home.jpeg);
+		assert.ok(home.height <= 1184 && home.width < home.height && home.jpeg.length * 4 / 3 < 226000);
+		await sleep(2000);
+		assert.ok(same(await gray(home.jpeg), await gray(d.latestFrame().jpeg)), "still while nothing happens");
+		let n = 0, last = null;
+		const count = setInterval(() => { if (d.jpeg !== last) { n++; last = d.jpeg; } }, 5);
+		await d.swipe({ x: d.width / 2, y: d.height * 0.8 }, { x: d.width / 2, y: d.height * 0.2 }, 300);
+		await sleep(1000);
+		clearInterval(count);
+		console.log(`${n} pictures during a swipe`);
+		keep("device/2-after-swipe.jpg", d.latestFrame().jpeg);
+		assert.ok(n >= 5, "a stream, not single pictures");
+		assert.ok(!same(await gray(home.jpeg), await gray(d.latestFrame().jpeg)), "a swipe changes the picture");
+
+		adb("shell", "am", "start", "-W", "-a", "android.intent.action.INSERT", "-t", "vnd.android.cursor.dir/contact");
+		await sleep(3000);
+		keep("device/3-form.jpg", d.latestFrame().jpeg);
+		const field = texts().find((e) => /^(名字|姓名|名)$/.test(e.text));
+		console.log(`form: ${front()} ${JSON.stringify(texts().map((e) => e.text))}`);
+		if (field) {
+			await d.tap(Math.round(field.x * d.width / 1000), Math.round(field.y * d.height / 1000));
+			await sleep(1500);
+			await d.type("Sky 12");
+			await sleep(500);
+			await d.type("设置显示");
+			await sleep(1500);
+			keep("device/4-typed.jpg", d.latestFrame().jpeg);
+		}
+		console.log(`typed: ${JSON.stringify(texts().map((e) => e.text))}`);
+		assert.ok(texts().some((e) => e.text === "Sky 12设置显示"));
+	} finally { await d.stop(); }
+});
+
+async function service(name) {
+	const out = path.join(OUT, name);
+	const p = spawn(process.execPath, [path.join(__dirname, "../server.js")], { env: { ...process.env, REALTIME_URL: url, REALTIME_KEY: "test", OUT_DIR: out, PORT: "0", DEVICE: "android" }, stdio: ["ignore", "pipe", "inherit"] });
+	const port = await new Promise((r) => p.stdout.on("data", (d) => { const m = /"listening":(\d+)/.exec(d); if (m) r(m[1]); }));
+	const call = async (method, where, body) => (await fetch(`http://127.0.0.1:${port}${where}`, { method, body: body && JSON.stringify(body) })).json();
+	const finish = async (id) => { for (;;) { const t = await call("GET", `/tasks/${id}`); if (t.status !== "running") return t; await sleep(100); } };
+	return { out, call, finish, close: () => new Promise((r) => { p.on("exit", r); p.kill("SIGTERM"); }) };
+}
+// after a task: nothing of ours runs on the phone, and the connection is closed
+function gone() {
+	assert.ok(!execFileSync("adb", ["devices"], { encoding: "utf8" }).includes(PHONE), "disconnected");
+	link();
+	assert.doesNotMatch(adb("shell", "ps", "-A", "-o", "ARGS"), /genymobile/);
+	assert.doesNotMatch(adb("shell", "ls", "/data/local/tmp"), /skydive/);
+}
+
+test("demo task: settings -> display -> back, over HTTP", async () => {
+	link();
+	adb("shell", "am", "force-stop", "com.android.settings");
+	const at = [], up = { name: "swipe", args: { from: [500, 800], to: [500, 300] } };
+	const done = {};
+	const look = (image) => {
+		link();
+		const act = front();
+		at.push(act);
+		keep(`android/step-${at.length}.jpg`, image);
+		const tapOn = (text) => { const e = texts().find((x) => x.text === text); return e ? { name: "tap", args: { point: [e.x, e.y], target: text } } : up; };
+		if (!done.settings && !act.startsWith("com.android.settings/")) return tapOn("设置");
+		done.settings = done.settings || act;
+		if (!done.display && act === done.settings) return tapOn("显示");
+		done.display = done.display || act;
+		if (act !== done.settings) return { name: "key", args: { name: "back" } };
+		return { name: "done", args: { summary: "进过显示，已返回设置" } };
+	};
+	model.reset(Array(15).fill(look));
+	const s = await service("android");
+	try {
+		const { id } = await s.call("POST", "/tasks", { goal: "打开设置，进入「显示」，再返回", max_steps: 15 });
+		const t = await s.finish(id);
+		console.log(JSON.stringify({ at, ...t }, null, 1));
+		console.log(model.texts.join("\n"));
+		assert.equal(t.status, "done");
+		assert.ok(done.settings && done.display && done.display !== done.settings);
+		assert.equal(at.at(-1), done.settings);
+		assert.ok(fs.statSync(path.join(s.out, id, "screen.mp4")).size > 10000, "there is a recording");
+		gone();
+	} finally { await s.close(); }
+});
+
+test("stop: in the middle of a task, and the phone is left alone", async () => {
+	model.reset(Array(50).fill({ name: "swipe", args: { from: [500, 800], to: [500, 300] } }));
+	const s = await service("android-stop");
+	try {
+		const { id } = await s.call("POST", "/tasks", { goal: "一直滑" });
+		while ((await s.call("GET", `/tasks/${id}`)).steps.length < 3) await sleep(100);
+		const t0 = Date.now();
+		const t = await s.call("POST", `/tasks/${id}/stop`);
+		console.log(`stopped and disconnected in ${Date.now() - t0} ms`, JSON.stringify(t.median));
+		assert.equal(t.status, "stopped");
+		const { asked } = model;
+		await sleep(2500);
+		assert.equal(model.asked, asked);
+		gone();
+	} finally { await s.close(); }
+});

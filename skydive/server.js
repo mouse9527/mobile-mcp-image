@@ -23,8 +23,7 @@ if (!model.url || !model.key || ![MAX_STEPS, MAX_SECONDS, MAX_CNY].every((n) => 
 fs.mkdirSync(OUT, { recursive: true });
 const budget = new Budget({ file: path.join(OUT, "ledger.jsonl"), maxCny: MAX_CNY }); // the limit counts over all tasks in OUT
 const { Device } = require(`./devices/${path.basename(env.DEVICE || "x11")}.js`);
-const device = new Device();
-device.start();
+const device = new Device(); // connected only while a task runs
 
 const tasks = new Map();
 let current = null; // {task, agent, ended}
@@ -46,14 +45,23 @@ function start({ goal, max_steps, max_seconds }) {
 	tasks.set(id, task);
 	const agent = new Agent({ device, model, budget, goal, maxSteps: Math.min(max_steps || MAX_STEPS, MAX_STEPS), maxMs: Math.min(max_seconds || MAX_SECONDS, MAX_SECONDS) * 1000,
 		onStep: (rec) => { task.steps.push(rec); save(); console.log(JSON.stringify({ task: id, ...rec })); } });
-	const endRecording = device.record(path.join(dir, "screen.mp4"));
-	const ended = agent.run().then(async (end) => {
-		await endRecording();
+	const ended = (async () => {
+		let end;
+		try {
+			await device.start();
+			const endRecording = device.record(path.join(dir, "screen.mp4"));
+			end = await agent.run();
+			await endRecording();
+		} catch (e) {
+			agent.stop.dispose();
+			end = { status: "error", reason: `device: ${String(e.message).slice(0, 300)}` };
+		}
+		await device.stop();
 		Object.assign(task, end);
 		save();
 		current = null;
 		console.log(JSON.stringify({ task: id, ...end, median: task.median, cost_cny: task.cost_cny }));
-	});
+	})();
 	current = { task, agent, ended };
 	return task;
 }
@@ -94,6 +102,5 @@ server.listen(Number(env.PORT || 8080), env.HOST || "127.0.0.1", () => console.l
 
 for (const s of ["SIGINT", "SIGTERM"]) process.on(s, async () => {
 	if (current) { current.agent.stop.trigger(s); await current.ended; }
-	device.stop();
 	process.exit(0);
 });
