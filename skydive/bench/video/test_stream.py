@@ -141,9 +141,9 @@ class Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.asked, 1)
 
     async def test_limits(self):
-        s, r = await self.go(limit=0.12)
+        s, r = await self.go(limit=0.06)
         self.assertEqual(r["ended"], "cost limit")
-        self.assertLessEqual(r["summary"]["cost_cny"], 0.12)
+        self.assertLessEqual(r["summary"]["cost_cny"], 0.06)
         self.assertGreater(s.asked, 0)
         _, r = await self.go(seconds=6)
         self.assertEqual(r["ended"], "time limit")

@@ -215,6 +215,8 @@ class Link:
         start, asked = len(self.events), now()
         self.send({"type": "response.create"})
         done = await self.until(lambda e: e["type"] in ("response.done", "error"), seconds, start)
+        if self.failed:  # no usage, or too much of it: not one more question
+            raise Stop(self.failed)
         if not done:
             return None
         if done["type"] == "error":
