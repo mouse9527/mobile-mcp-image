@@ -62,9 +62,16 @@ class Agent {
 			frame = f || frame;
 			const now = Date.now();
 			if (!waited && now >= due) { waited = true; lap("wait_ms"); }
-			// f.at, not the time now: decoding takes a while, and the screen may have moved on meanwhile
-			const steady = f && f.at - since >= STEADY_MS && (!this.did || now >= this.acted + LATE_MS || !same(await stop.race(this.before), seen));
-			if (waited && f && f.at >= due && (steady || now > start + MOVING_MS)) return { frame, seen };
+			// f.at everywhere, not the time now: decoding takes a while, and the screen may have moved on meanwhile
+			if (waited && f && f.at >= due) {
+				if (f.at > start + MOVING_MS) return { frame, seen };
+				if (f.at - since >= STEADY_MS) {
+					if (!this.did || !same(await stop.race(this.before), seen)) return { frame, seen };
+					// "unchanged" only if no newer picture has come in; a screen that sends them all the time is believed after twice as long
+					const newest = device.latestFrame(), late = this.acted + LATE_MS;
+					if (f.at >= late && ((newest && newest.jpeg === f.jpeg) || f.at >= late + LATE_MS)) return { frame, seen };
+				}
+			}
 			if (now > start + FRAME_TIMEOUT_MS) throw new Halt("error", "no picture from the device");
 			await stop.sleep(waited ? POLL_MS / 2 : Math.min(POLL_MS, due - now));
 		}
