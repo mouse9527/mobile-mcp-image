@@ -87,15 +87,14 @@ class Server:
                 frame = await track.recv()
             except Exception:
                 return
-            self.frames = [f for f in self.frames if f[0] > time.monotonic() - 3] + [(time.monotonic(), frame.to_ndarray(format="rgb24"))]
+            self.frames = [f for f in self.frames if f[0] > time.monotonic() - 3] + [(time.monotonic(), frame.to_image())]
 
     def read(self, at):
         img = [f for t, f in self.frames if t <= at][-1] if any(t <= at for t, _ in self.frames) else self.frames[0][1]
-        h, w, _ = img.shape
-        code = sum(1 << i for i in range(10) if img[h - 30, int((i * 54 + 27) * w / 540)].mean() < 128)
-        blue = (img[:, :, 2] > 180) & (img[:, :, 0] < 80)
-        ys, xs = blue.nonzero()
-        return code, [int(xs.mean() * 1000 / w), int(ys.mean() * 1000 / h)] if len(xs) else [0, 0]
+        w, h = img.size
+        code = sum(1 << i for i in range(10) if sum(img.getpixel((int((i * 54 + 27) * w / 540), h - 30))) < 384)
+        blue = [(x, y) for x in range(0, w, 8) for y in range(0, h, 8) if img.getpixel((x, y))[2] > 180 and img.getpixel((x, y))[0] < 80]
+        return code, [int(sum(p[i] for p in blue) / len(blue) * 1000 / (w, h)[i]) for i in (0, 1)] if blue else [0, 0]
 
 
 class Test(unittest.IsolatedAsyncioTestCase):
@@ -123,6 +122,7 @@ class Test(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(500 < t["4_tokens_per_second"] < 2000, t)
         self.assertTrue(t["useful"])
         self.assertGreaterEqual(s.results, 7)
+        self.assertRegex((self.dir / "events.jsonl").read_text(), r'"outbound-rtp", "packetsSent": [1-9]')
         self.assertEqual((s.session["modalities"], s.session["turn_detection"]["type"]), (["text"], "server_vad"))
 
     async def test_no_answer_without_speech(self):
@@ -141,9 +141,10 @@ class Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(s.asked, 1)
 
     async def test_limits(self):
-        s, r = await self.go(limit=0.05)
+        s, r = await self.go(limit=0.12)
         self.assertEqual(r["ended"], "cost limit")
-        self.assertLessEqual(r["summary"]["cost_cny"], 0.05)
+        self.assertLessEqual(r["summary"]["cost_cny"], 0.12)
+        self.assertGreater(s.asked, 0)
         _, r = await self.go(seconds=6)
         self.assertEqual(r["ended"], "time limit")
         self.assertLess(r["seconds"], 9)

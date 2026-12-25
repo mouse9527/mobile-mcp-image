@@ -232,6 +232,9 @@ class Link:
         self.send({"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": call_id, "output": "已点，新页面已经打开。"}})
 
     async def close(self):
+        for s in (await self.pc.getStats()).values():  # did the video leave, and arrive?
+            if getattr(s, "kind", None) == "video" and s.type in ("outbound-rtp", "remote-inbound-rtp"):
+                self.log("stats", {"type": s.type, **{k: getattr(s, k) for k in ("packetsSent", "bytesSent", "packetsLost", "roundTripTime") if hasattr(s, k)}})
         await self.pc.close()
 
 
