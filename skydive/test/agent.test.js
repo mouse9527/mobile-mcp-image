@@ -7,6 +7,9 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const compare = require("../lib/compare.js"), decode = compare.gray;
+let slow = 0; // ms that decoding takes longer, as on a busy machine
+compare.gray = async (jpeg) => { const g = await decode(jpeg); if (slow) await new Promise((r) => setTimeout(r, slow)); return g; };
 const { Agent } = require("../lib/agent.js");
 const { Budget } = require("../lib/budget.js");
 const { gray } = require("../lib/compare.js");
@@ -33,9 +36,9 @@ class Phone {
 	}
 	async tap(x) { this.taps.push(x); if (x < W / 2 && this.t0 === null) this.t0 = Date.now(); }
 }
-async function run(script, { phone = new Phone(), ...options } = {}) {
+async function run(script, { phone = new Phone(), delayMs = 300, ...options } = {}) {
 	const pictures = [], steps = [];
-	model.reset(script.map((a) => (image) => { pictures.push(image); return a; }), { delayMs: 300 });
+	model.reset(script.map((a) => (image) => { pictures.push(image); return a; }), { delayMs });
 	const budget = new Budget({ file: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "agent-")), "ledger.jsonl"), maxCny: 5 });
 	const end = await new Agent({ device: phone, model: { url, key: "test", model: "fake" }, budget, goal: "把方块移到左边", maxSteps: 20, maxMs: 60000, onStep: (r) => steps.push(r), ...options }).run();
 	console.log(JSON.stringify({ end, texts: model.texts, steps }));
@@ -112,6 +115,43 @@ test("a screen that answers late is waited for before it is called unchanged", a
 	const { pictures } = await run([hit, done, done], { phone: new Late() });
 	assert.match(model.texts[1], /^上一步已执行。/);
 	assert.ok([slide[STEPS], ...rolling].some((p) => pictures[1].equals(p)));
+});
+
+// What went wrong on a real phone: decoding took longer than usual, the page came late, and the picture from before the tap was sent
+// as "nothing has changed", 0.9 s having passed by the time it was decoded. The model tapped the same place again, on the new page.
+// The stream repeats a picture that stays the same as new data, and the model takes a second to answer, both as there
+class Slow extends Phone {
+	constructor(start) { super(); this.start = start; }
+	async tap(x) { await super.tap(x); if (this.t0 !== null && this.start) { this.t0 += this.start - 400; this.start = 0; } }
+	latestFrame() {
+		const f = super.latestFrame(), n = Math.floor(Date.now() / 100);
+		if (this.n !== n || !this.last.equals(f.jpeg)) Object.assign(this, { n, last: Buffer.from(f.jpeg) });
+		return { ...f, jpeg: this.last };
+	}
+}
+for (const start of [750, 1150]) {
+	test(`slow decoding, and the page comes after ${start} ms: the picture from before the tap is not sent as unchanged`, async () => {
+		slow = 320;
+		try {
+			const { pictures, steps, phone } = await run([hit, done, done], { phone: new Slow(start), delayMs: 1000 });
+			assert.ok(!pictures[1].equals(slide[0]), `not the old picture, ${JSON.stringify(steps[1])}`);
+			assert.ok([slide[STEPS], ...rolling].some((p) => pictures[1].equals(p)), "the new page, at rest");
+			assert.match(model.texts[1], /^上一步已执行。/);
+			assert.equal(phone.taps.length, 1);
+		} finally { slow = 0; }
+	});
+}
+
+test("slow decoding, and really nothing changes: it is said, and not waited for without end", async () => {
+	slow = 320;
+	try {
+		for (const phone of [new Phone(), new Slow(0)]) {
+			const { steps } = await run([miss, done, done], { phone, delayMs: 1000 });
+			assert.match(model.texts[1], /画面没有变化。/);
+			const waited = steps[1].wait_ms + steps[1].frame_ms;
+			assert.ok(waited >= 850 && waited < 2600, `${waited} ms`);
+		}
+	} finally { slow = 0; }
 });
 
 test("only words: said more plainly, then a new session, and it goes on from there", async () => {
