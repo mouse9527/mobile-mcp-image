@@ -64,7 +64,6 @@ class Link {
 			this.events.push({ ...ev, at });
 			if (!/delta$/.test(ev.type)) this.log({ at, link: this.name, got: ev.type, ...(ev.type === "session.updated" ? {} : { event: ev }) });
 			if (ev.type === "session.created") this.send({ type: "session.update", session: { modalities: ["text"], turn_detection: null, max_tokens: 200, instructions: RULES, tools: [TOOL] } });
-			if (ev.type === "error") this.dead = `error: ${(ev.error || {}).message}`;
 		};
 		if (!await this.until((e) => e.type === "session.updated")) throw new Error(`no session: ${this.dead || "timeout"}`);
 		return this;
@@ -107,8 +106,10 @@ class Link {
 
 	// {number, point, previous, words, at, usage}; at: when the call was complete
 	async answer() {
-		const done = await this.until((e) => e.type === "response.done", 15000, this.from);
+		if (this.dead) return { stopped: this.dead };
+		const done = await this.until((e) => e.type === "response.done" || e.type === "error", 15000, this.from);
 		if (!done) return { stopped: this.dead || "no answer" };
+		if (done.type === "error") return { stopped: `error: ${(done.error || {}).message}` }; // stays booked at the most it can cost
 		const { usage } = done.response || {};
 		if (!this.budget.settle(this.held, usage)) this.dead = "unusable token counts";
 		if (usage && usage.input_tokens) this.tokens = usage.input_tokens + (usage.output_tokens || 0) + 300;
@@ -121,15 +122,17 @@ class Link {
 	// a cancelled answer reports no usage: booked at what was in the conversation and the longest answer, at the list price
 	async cancel() {
 		this.send({ type: "response.cancel" });
-		const done = await this.until((e) => e.type === "response.done", 1500, this.from), tokens = this.tokens;
+		const done = await this.until((e) => e.type === "response.done" || e.type === "error", 1500, this.from), tokens = this.tokens;
 		const usage = (done && done.response && done.response.usage) || { input_tokens: tokens, output_tokens: 200, output_tokens_details: { text_tokens: 200 } };
 		this.budget.settle(this.held, usage);
-		return done ? done.at : null;
+		return done && done.type === "error" ? `error: ${(done.error || {}).message}` : null;
 	}
 
 	close() { try { this.ws.close(); } catch { /* gone */ } }
 }
 
+// pictures that were paid for, 592 tokens each at this size: the others never got to the model. null: not reported
+const counted = (u) => { const d = (u && u.input_tokens_details) || {}, n = d.video_tokens || d.image_tokens; return n ? Math.round(n / 592) : null; };
 const hits = (a, s) => Boolean(s && Array.isArray(a.point) && a.point[0] >= s.box[0] && a.point[0] <= s.box[2] && a.point[1] >= s.box[1] && a.point[1] <= s.box[3]);
 
 const parts = {
@@ -146,7 +149,7 @@ const parts = {
 			await sleep(start + ask - Date.now());
 			const asked = l.ask(), a = await l.answer(), i = sent.findIndex((x) => x.s.code === a.number);
 			out.push({ part: "rates", kind: String(rate), round, sent: sent.map((x) => x.s.code), read: a.number ?? null, which: i + 1, of: sent.length, newest: i === sent.length - 1, hit: hits(a, sent[i] && sent[i].s),
-				age_ms: i < 0 ? null : asked - sent[i].at, answer_ms: a.at - asked, committed: l.events.filter((e) => e.type === "input_audio_buffer.committed").length, usage: a.usage, words: a.words, stopped: a.stopped });
+				age_ms: i < 0 ? null : asked - sent[i].at, answer_ms: a.at - asked, committed: l.events.filter((e) => e.type === "input_audio_buffer.committed").length, counted: counted(a.usage), usage: a.usage, words: a.words, stopped: a.stopped });
 			l.close();
 		}
 	},
@@ -157,15 +160,15 @@ const parts = {
 			l.ask();
 			await sleep(first + change - Date.now());
 			const changed = Date.now();
-			let early = null;
+			let early = null, refused = null;
 			if (kind === "now") { await l.answer(); await sleep(first + GAP_MS - Date.now()); } else {
 				early = l.events.slice(l.from).some((e) => e.type === "response.done"); // it had answered already
-				if (early) await l.answer(); else await l.cancel();
+				if (early) await l.answer(); else refused = await l.cancel();
 			}
 			l.picture(fresh);
 			l.ask();
 			const a = await l.answer();
-			out.push({ part: "replace", kind, round, old: old.code, fresh: fresh.code, read: a.number ?? null, newest: a.number === fresh.code, hit: hits(a, fresh), after_change_ms: a.at - changed, answered_before: early, usage: a.usage, words: a.words, stopped: a.stopped });
+			out.push({ part: "replace", kind, round, old: old.code, fresh: fresh.code, read: a.number ?? null, newest: a.number === fresh.code, hit: hits(a, fresh), after_change_ms: a.at - changed, answered_before: early, cancel_refused: refused, usage: a.usage, words: a.words, stopped: a.stopped });
 			l.close();
 		}
 	},
@@ -190,19 +193,21 @@ const parts = {
 	},
 };
 
-// the bar, fixed before the first run: newer or sooner by at least 0.1 s, the newest picture seen in 4 of 5, and no fewer buttons hit
+// the bar, fixed before the first run: newer or sooner by at least 0.1 s, the newest picture seen in 4 of 5, and no fewer buttons hit;
+// for "rates" also: in 4 of 5 no picture was dropped
 function sum(all, repeat, steps) {
 	const rows = [], of = (part, kind) => all.filter((x) => x.part === part && x.kind === kind && x.cost_cny === undefined);
 	const row = (part, kind, time, base) => {
 		const l = of(part, kind), share = (f) => l.filter(f).length / (l.length || 1);
 		const r = { part, kind, questions: l.length, newest: `${l.filter((x) => x.newest).length}/${l.length}`, hit: `${l.filter((x) => x.hit).length}/${l.length}`, [time]: median(l.map((x) => x[time])), only_words: l.filter((x) => x.words !== undefined).length };
 		r.share = [share((x) => x.newest), share((x) => x.hit)];
-		if (base) r.useful = l.length >= (part === "two" ? steps : repeat) && base.questions >= l.length && r[time] !== null && r[time] <= base[time] - 100 && r.share[0] >= 0.8 && r.share[1] >= base.share[1];
+		if (base) r.useful = l.length >= (part === "two" ? steps : repeat) && base.questions >= l.length && r[time] !== null && r[time] <= base[time] - 100 && r.share[0] >= 0.8 && r.share[1] >= base.share[1]
+			&& (part !== "rates" || share((x) => x.counted === null || x.counted >= x.of) >= 0.8);
 		rows.push(r);
 		return r;
 	};
 	const one = row("rates", "1", "age_ms");
-	for (const k of ["2", "4"]) Object.assign(row("rates", k, "age_ms", one), { committed: of("rates", k).map((x) => `${x.committed}/${x.of}`).join(" ") });
+	for (const k of ["2", "4"]) Object.assign(row("rates", k, "age_ms", one), { counted: of("rates", k).map((x) => `${x.counted}/${x.of}`).join(" ") });
 	const now = row("replace", "now", "after_change_ms");
 	for (const k of ["at once, 0.5 s", "at once, 0.25 s"]) row("replace", k, "after_change_ms", now);
 	let base = null;

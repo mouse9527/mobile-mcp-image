@@ -25,7 +25,7 @@ function parse(buf) {
 
 class FakeModel {
 	// dropMs: a picture that comes sooner after the last one than this is ignored
-	reset(script, { delayMs = 0, usage = USAGE, dropMs = 0 } = {}) { Object.assign(this, { script: [...script], delayMs, usage, dropMs, asked: 0, sessions: 0, texts: [], prompts: [] }); }
+	reset(script, { delayMs = 0, usage = USAGE, dropMs = 0, noCancel = false } = {}) { Object.assign(this, { script: [...script], delayMs, usage, dropMs, noCancel, asked: 0, sessions: 0, texts: [], prompts: [] }); }
 
 	async serve() {
 		this.reset([]);
@@ -36,7 +36,7 @@ class FakeModel {
 			const accept = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
 			sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
 			const send = (o) => { if (!sock.destroyed) sock.write(frame(1, Buffer.from(JSON.stringify(o)))); };
-			let buf = head, image = null, kept = 0, timer = null;
+			let buf = head, image = null, kept = 0, taken = 0, timer = null;
 			send({ type: "session.created" });
 			sock.on("data", (d) => {
 				buf = Buffer.concat([buf, d]);
@@ -49,10 +49,11 @@ class FakeModel {
 					if (ev.type === "session.update") this.prompts.push(ev.session.instructions);
 					if (ev.type === "session.update") send({ type: "session.updated", session: { ...ev.session, modalities: ["text", "audio"], output_modalities: ["text"] } });
 					if (ev.type === "conversation.item.create" && ev.item.type === "message") this.texts.push(ev.item.content[0].text);
-					if (ev.type === "input_image_buffer.append" && Date.now() - kept >= this.dropMs) { image = Buffer.from(ev.image, "base64"); kept = Date.now(); }
+					if (ev.type === "input_image_buffer.append" && Date.now() - kept >= this.dropMs) { image = Buffer.from(ev.image, "base64"); kept = Date.now(); taken++; }
 					if (ev.type === "input_audio_buffer.commit") send({ type: "input_audio_buffer.committed" });
-					if (ev.type === "response.cancel") { clearTimeout(timer); send({ type: "response.done", response: { status: "cancelled" } }); }
-					if (ev.type === "response.create") { this.asked++; timer = setTimeout(() => this.answer(send, sock, image), this.delayMs); }
+					if (ev.type === "response.cancel" && this.noCancel) send({ type: "error", error: { message: "cancel is not possible" } });
+					else if (ev.type === "response.cancel") { clearTimeout(timer); send({ type: "response.done", response: { status: "cancelled" } }); }
+					if (ev.type === "response.create") { this.asked++; timer = setTimeout(() => this.answer(send, sock, image, taken), this.delayMs); }
 				}
 			});
 		});
@@ -60,13 +61,13 @@ class FakeModel {
 		return `ws://127.0.0.1:${this.srv.address().port}/v1/realtime`;
 	}
 
-	async answer(send, sock, image) {
+	async answer(send, sock, image, taken) {
 		let a = this.script.shift() || { name: "give_up", args: { reason: "script over" } };
 		if (typeof a === "function") a = await a(image);
 		if (a.drop) return sock.destroy();
 		if (a.text) send({ type: "response.text.done", text: a.text });
 		else send({ type: "response.function_call_arguments.done", call_id: "c1", name: a.name, arguments: JSON.stringify(a.args) });
-		return send({ type: "response.done", response: { status: "completed", usage: this.usage } });
+		return send({ type: "response.done", response: { status: "completed", usage: this.usage && { ...this.usage, input_tokens_details: { ...this.usage.input_tokens_details, video_tokens: 592 * taken } } } });
 	}
 
 	close() { this.srv.close(); this.srv.closeAllConnections(); }

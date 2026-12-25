@@ -34,10 +34,19 @@ test("pictures less than a second apart are dropped: found out, and not called u
 	const r = await go("drop", { names: ["rates", "replace"] }, { dropMs: 1000 });
 	console.table(r.summary);
 	for (const k of ["2", "4"]) assert.equal(row(r, "rates", k).useful, false);
+	assert.ok(r.questions.filter((x) => x.kind === "4").every((x) => x.counted < x.of / 2), "most were dropped");
 	const l = r.questions.filter((x) => x.kind === "at once, 0.5 s");
 	assert.ok(l.every((x) => x.read === x.old), "sees the page from before");
 	assert.equal(row(r, "replace", "at once, 0.5 s").useful, false);
 	assert.equal(row(r, "replace", "now").newest, "2/2");
+});
+
+test("a server that refuses to cancel: noted, the rest goes on", async () => {
+	const r = await go("refuse", { names: ["replace"], repeat: 1 }, { noCancel: true });
+	const l = r.questions.filter((x) => x.kind !== "now");
+	assert.deepEqual(l.map((x) => x.cancel_refused), Array(2).fill("error: cancel is not possible"));
+	assert.equal(r.ended.replace, "complete");
+	assert.equal(row(r, "replace", "now").newest, "1/1");
 });
 
 test("the limit ends it, and what is there is kept", async () => {
