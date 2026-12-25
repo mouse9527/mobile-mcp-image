@@ -135,7 +135,8 @@ const hits = (a, s) => Boolean(s && Array.isArray(a.point) && a.point[0] >= s.bo
 const parts = {
 	async rates({ link, repeat }, out) {
 		for (let round = 1; round <= repeat; round++) for (const rate of [1, 2, 4]) {
-			const step = rate === 1 ? 1050 : 1000 / rate, ask = 2500 + Math.floor(Math.random() * 1000), list = screens(Math.ceil(ask / CHANGE_MS) + 1);
+			// the same moments for every rate, spread evenly over a second
+			const step = rate === 1 ? 1050 : 1000 / rate, ask = 2500 + Math.round(((round - 0.5) / repeat) * 1000), list = screens(Math.ceil(ask / CHANGE_MS) + 1);
 			const l = await link(`rate ${rate} #${round}`), sent = [], start = Date.now();
 			for (let k = 0; k * step < ask; k++) { // the screen shows another number every 0.25 s; what is sent is what it shows then
 				await sleep(start + k * step - Date.now());
