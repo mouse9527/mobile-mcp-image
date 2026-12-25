@@ -1,0 +1,26 @@
+# skydive/bench/video: the video experiment against a fake server on the same machine. No model, no secrets.
+name: skydive-video
+
+on:
+  pull_request:
+    paths:
+      - "skydive/bench/video/**"
+      - ".github/workflows/skydive-video.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: tests
+        run: |
+          docker run --rm -v "$PWD/skydive/bench/video:/src:ro" -e PYTHONDONTWRITEBYTECODE=1 -w /src \
+            docker.io/library/python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 \
+            sh -c 'pip install -q --root-user-action=ignore --require-hashes --only-binary=:all: -r requirements.txt && python -m unittest -v test_stream'
