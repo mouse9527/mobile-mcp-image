@@ -47,7 +47,7 @@ class FakeModel {
 					// what a real handshake through a gateway returned for modalities: ["text"]
 					if (ev.type === "session.update") this.prompts.push(ev.session.instructions);
 					if (ev.type === "session.update") send({ type: "session.updated", session: { ...ev.session, modalities: ["text", "audio"], output_modalities: ["text"] } });
-					if (ev.type === "conversation.item.create") this.texts.push(ev.item.content[0].text);
+					if (ev.type === "conversation.item.create" && ev.item.type === "message") this.texts.push(ev.item.content[0].text);
 					if (ev.type === "input_image_buffer.append") image = Buffer.from(ev.image, "base64");
 					if (ev.type === "response.create") { this.asked++; setTimeout(() => this.answer(send, sock, image), this.delayMs); }
 				}
@@ -62,7 +62,7 @@ class FakeModel {
 		if (typeof a === "function") a = await a(image);
 		if (a.drop) return sock.destroy();
 		if (a.text) send({ type: "response.text.done", text: a.text });
-		else send({ type: "response.function_call_arguments.done", name: a.name, arguments: JSON.stringify(a.args) });
+		else send({ type: "response.function_call_arguments.done", call_id: "c1", name: a.name, arguments: JSON.stringify(a.args) });
 		return send({ type: "response.done", response: { status: "completed", usage: this.usage } });
 	}
 

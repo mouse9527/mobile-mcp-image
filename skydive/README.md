@@ -74,6 +74,12 @@ docker run --rm --init --name skydive -e DEVICE=android -e ANDROID_ADDRESS=<phon
 3 s), `compare_ms` (with the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: so many actions in a row changed nothing. `said`:
 what the model answered instead of an action.
 
+## Bench
+
+`bench/run.js` puts recorded pictures with known answers to the model, to compare ways of asking and other models without a device;
+`bench/probe.js` holds three small experiments with the realtime API. Both cost money and stop at `MAX_CNY`. The pictures are not in
+this repository.
+
 ## Tests
 
 `.github/workflows/skydive.yml` runs `test/` inside the image: the desktop is real, the model is a fake with a fixed script. It

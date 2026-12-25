@@ -113,7 +113,7 @@ jobs:
         run: |
           install -d -m 777 out
           docker run --rm --network none --cpus 2 --memory 2g -v "$PWD/out:/work" skydive:ci \
-            node --test --test-force-exit --test-concurrency 1 --test-reporter spec test/agent.test.js test/skydive.test.js
+            node --test --test-force-exit --test-concurrency 1 --test-reporter spec test/agent.test.js test/bench.test.js test/skydive.test.js
 
       # started as for a real run, but there is no model to connect to: the task has to end with that error
       - name: the service by itself
