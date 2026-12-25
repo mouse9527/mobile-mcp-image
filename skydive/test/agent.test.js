@@ -41,8 +41,8 @@ async function run(script, { phone = new Phone(), ...options } = {}) {
 	console.log(JSON.stringify({ end, texts: model.texts, steps }));
 	return { end, pictures, steps, phone, cost: budget.total() };
 }
-const hit = { name: "tap", args: { point: [200, 100], target: "方块" } }, miss = { name: "tap", args: { point: [800, 100], target: "空白处" } };
-const done = { name: "done", args: { summary: "方块在左边" } };
+const hit = { name: "tap", args: { point: [200, 100], target: "方块" } }, miss = { name: "tap", args: { seen: "一个方块", point: [800, 100], target: "空白处" } };
+const done = { name: "done", args: { seen: "方块在左边", answer: "无" } };
 
 test("the model gets the picture after a slide, not one out of the middle; a tap that hits nothing is reported", async () => {
 	const { end, pictures, steps } = await run([hit, miss, miss, done, done]);
@@ -50,17 +50,17 @@ test("the model gets the picture after a slide, not one out of the middle; a tap
 	assert.ok(pictures[0].equals(slide[0]));
 	assert.ok([slide[STEPS], ...rolling].some((p) => pictures[1].equals(p)), "the page is at rest");
 	assert.match(model.texts[1], /^上一步已执行。/);
-	assert.match(model.texts[2], /^上一步点了 \(800,100\)，画面没有变化。/);
+	assert.match(model.texts[2], /^上一步点了「空白处」 \(800,100\)，画面没有变化。/);
 	assert.match(model.texts[3], /已经连续 2 次/);
 	assert.deepEqual(steps.map((r) => r.unchanged), [undefined, undefined, 1, 2, undefined]);
-	assert.ok(steps[1].wait_ms + steps[1].frame_ms < 1750, `the slide ends after 1.3 s, 0.25 s later it is clear: ${steps[1].wait_ms + steps[1].frame_ms} ms`);
-	assert.ok(steps[2].total_ms < 1300, `nothing moves, no longer wait: ${steps[2].total_ms} ms`);
+	assert.ok(steps[1].wait_ms + steps[1].frame_ms < 1700, `the slide ends after 1.3 s, 0.2 s later it is clear: ${steps[1].wait_ms + steps[1].frame_ms} ms`);
+	assert.ok(steps[2].total_ms < 1400, `nothing moves, no longer wait: ${steps[2].total_ms} ms`);
 });
 
 test("a screen that never rests does not stop the loop", async () => {
 	const { end, steps } = await run([miss, done, done], { phone: new Phone({ restless: true }) });
 	assert.equal(end.status, "done");
-	assert.ok(steps[1].total_ms < 4500, `${steps[1].total_ms} ms`);
+	assert.ok(steps[1].total_ms < 5000, `${steps[1].total_ms} ms`);
 });
 
 test("done too early: asked again in a new session, and it goes on", async () => {
@@ -78,10 +78,12 @@ test("really done: one more question, then it ends", async () => {
 });
 
 test("what was read is in the result; a wrong reading does not get through", async () => {
-	const say = (summary) => ({ name: "done", args: { summary } });
+	const say = (answer, seen = "一页内容") => ({ name: "done", args: { seen, answer } });
+	const plain = await run([hit, say("最高 9℃，最低 -3℃", "天气页，明天 -3° / 9°")]);
+	assert.deepEqual([plain.end.status, plain.end.reason, model.asked], ["done", "最高 9℃，最低 -3℃", 2], "written on the picture: no second question");
 	const right = await run([hit, say("明天 3~9℃"), say("明天最高 9℃，最低 3℃")]);
 	assert.deepEqual([right.end.status, right.end.reason, model.asked], ["done", "明天最高 9℃，最低 3℃", 3]);
-	assert.equal(right.steps.at(-1).action.summary, right.end.reason);
+	assert.equal(right.steps.at(-1).action.answer, right.end.reason);
 	assert.match(model.texts[2], /结果是「明天 3~9℃」。请核对/);
 	const wrong = await run([hit, say("已用 218 GB"), say("已用 128 GB"), say("已用 128 GB")]);
 	assert.deepEqual([wrong.end.status, wrong.end.reason, model.asked], ["done", "已用 128 GB", 4]);
@@ -95,6 +97,23 @@ test("an answer without an action is kept in the record", async () => {
 	assert.deepEqual([steps[0].invalid, steps[0].said], ["没有调用工具", "已经好了"]);
 });
 
+// a slow machine: decoding takes longer than STEADY_MS, and meanwhile the page moves on
+test("a page that is still moving is not taken for one at rest, however long decoding takes", async () => {
+	const child = require("node:child_process"), { spawn } = child, busy = [];
+	for (let i = 0; i < 2 * os.cpus().length; i++) busy.push(spawn(process.execPath, ["-e", "for (;;);"]));
+	try {
+		const { pictures, steps } = await run([hit, done, done]);
+		assert.ok([slide[STEPS], ...rolling].some((p) => pictures[1].equals(p)), `at rest, ${JSON.stringify(steps[1])}`);
+	} finally { for (const p of busy) p.kill("SIGKILL"); }
+});
+
+test("a screen that answers late is waited for before it is called unchanged", async () => {
+	class Late extends Phone { async tap(x) { await super.tap(x); if (this.t0 !== null) this.t0 += 300; } } // begins to move after 0.7 s
+	const { pictures } = await run([hit, done, done], { phone: new Late() });
+	assert.match(model.texts[1], /^上一步已执行。/);
+	assert.ok([slide[STEPS], ...rolling].some((p) => pictures[1].equals(p)));
+});
+
 test("only words: said more plainly, then a new session, and it goes on from there", async () => {
 	const words = { text: "点击“方块”。" };
 	const { end, steps, phone } = await run([miss, words, words, hit, done, done]);
@@ -102,7 +121,7 @@ test("only words: said more plainly, then a new session, and it goes on from the
 	assert.match(model.texts[2], /只说「点击“方块”。」没有任何效果。现在看最新画面，直接调用工具/);
 	assert.match(model.texts[3], /^新画面/, "a fresh start");
 	assert.equal(model.sessions, 3, "the second is for the question after two answers in words, the third checks done");
-	assert.match(model.prompts[1], /已经做过的[^]*空白处/, "the new session knows what was done");
+	assert.match(model.prompts[1], /已经做过的[^]*1\. 看到：一个方块；点了「空白处」/, "the new session knows what was seen and done");
 });
 
 test("only words, always: it ends, says so, and every question is paid for", async () => {

@@ -15,9 +15,10 @@ Two devices so far, chosen with `DEVICE`: `x11`, a throw-away virtual desktop in
 the network (below). Another one is another file in `devices/` with the same few functions (listed at the top of `lib/agent.js`).
 
 **There is no protection against wrong taps.** What the model says is done. If the picture did not change after an action, the
-model is told so with the next picture, nothing more (`lib/compare.js`). When the model says "done", it is asked once more, in a
-new session with a new picture, whether that is so; only a second "done" with the same numbers ends the task. What it was to read
-is in `reason`. An answer that is only words is asked for again more plainly, then in new sessions; after four in a row the task
+model is told so with the next picture, nothing more (`lib/compare.js`). With every action the model
+writes down what it sees; that goes along when a new session starts. "Done" with an answer that is written on the picture ends the
+task. Any other "done" is checked: asked once more, in a new session with a new picture; only a second one with the same numbers ends
+the task. The answer is in `reason`. An answer that is only words is asked for again more plainly, then in new sessions; after four in a row the task
 ends as `gave_up`. There is a stop, and limits on steps, time and
 cost.
 
@@ -69,8 +70,8 @@ docker run --rm --init --name skydive -e DEVICE=android -e ANDROID_ADDRESS=<phon
 ## Records
 
 `OUT_DIR/<id>/screen.mp4` is the recording, `task.json` the steps. Times per step: `connect_ms` (new sessions only), `wait_ms`
-(0.7 s after an action, at least 1.1 s between two pictures), `frame_ms` (until a picture in which nothing moves, at most about
-2 s), `compare_ms` (with the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: so many actions in a row changed nothing. `said`:
+(0.5 s after an action, at least 1.1 s between two pictures), `frame_ms` (until a picture in which nothing moves, at most about
+3 s), `compare_ms` (with the picture before the action), `model_ms`, `act_ms`, `total_ms`. `unchanged`: so many actions in a row changed nothing. `said`:
 what the model answered instead of an action.
 
 ## Tests

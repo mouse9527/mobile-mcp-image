@@ -181,7 +181,7 @@ class Device {
 		this.touch(1, { x, y });
 	}
 
-	// the finger rests before it is lifted: otherwise a list runs on by itself for 2 to 3 s
+	// the finger rests before it is lifted: otherwise a list runs on by itself. 0.1 s was not enough on a Xiaomi phone
 	async swipe(from, to, ms) {
 		const n = Math.ceil(ms / 15);
 		this.touch(0, from);
@@ -189,7 +189,7 @@ class Device {
 			await sleep(ms / n);
 			this.touch(2, { x: Math.round(from.x + ((to.x - from.x) * i) / n), y: Math.round(from.y + ((to.y - from.y) * i) / n) });
 		}
-		await sleep(100);
+		await sleep(300);
 		this.touch(1, to);
 	}
 

@@ -168,7 +168,7 @@ test("demo task: settings -> display -> back, over HTTP", async () => {
 		const tapOn = (text) => { const e = list.find((x) => x.text === text); return !e || e.y > 900 ? swipe(700, 400) : e.y < 220 ? swipe(400, 600) : { name: "tap", args: { point: [e.x, e.y], target: text } }; }; // 220: below the header, things scroll under it
 		if (!fresh) return { name: "tap", args: { point: [500, 5], target: "状态栏空白处" } }; // does nothing
 		if (page === "display") { been = true; return { name: "key", args: { name: "back" } }; }
-		if (page === "settings") return been ? { name: "done", args: { summary: "进过显示，已返回设置" } } : tapOn("显示");
+		if (page === "settings") return been ? { name: "done", args: { seen: "进过显示，已返回设置", answer: "无" } } : tapOn("显示");
 		return tapOn("设置");
 	};
 	model.reset(Array(20).fill(look));

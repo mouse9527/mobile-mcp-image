@@ -9,14 +9,17 @@
 "use strict";
 const { Halt, StopControl } = require("./stop.js");
 const { RealtimeSession, ModelDown } = require("./model.js");
-const { tools, instructions, parseCall, effect, check, retry } = require("./prompt.js");
+const { tools, instructions, parseCall, note, effect, check, retry } = require("./prompt.js");
 const { gray, same } = require("./compare.js");
 
 const TURNS_PER_SESSION = 20; // as far as one session was ever tested
-const SETTLE_MS = 700; // after an action, before the next picture
-const STEADY_MS = 250; // the picture has to stay the same this long: what is sliding in is not where it will be
+// Measured on a phone (28 actions): the screen begins to move 0 to 0.45 s after the action, comes to rest after 1.0 s (median; a
+// list after a swipe up to 2.8 s), and has no pause longer than 0.1 s in between
+const SETTLE_MS = 500; // after an action, before the next picture
+const LATE_MS = 900; // the same, as long as nothing has changed at all
+const STEADY_MS = 200; // the picture has to stay the same this long: what is sliding in is not where it will be
 const STEADY_SHARE = 0.002; // of the picture may still differ: icons that roll in a corner. A page that moves by a few pixels is far more
-const MOVING_MS = 2000; // what never stops moving is taken as it is after so much more
+const MOVING_MS = 3000; // what never stops moving is taken as it is after so much more
 const POLL_MS = 100;
 const FRAME_GAP_MS = 1100; // pictures closer than 1 s apart are dropped by the API
 const FRAME_TIMEOUT_MS = 10000;
@@ -28,7 +31,9 @@ const SWIPE_MS = 300;
 const MAX_CHECKS = 3; // of one "done"
 
 // what can be compared in two sentences that say the same: "3~9 度" and "最高 9，最低 3" -> "3,9"
-const numbers = (s) => [...new Set(s.match(/(?<![\d.])-?\d+(?:\.\d+)?/g))].sort().join();
+const numbers = (s) => [...new Set(s.match(/(?<![\d.])-?\d+(?:\.\d+)?/g))].sort();
+// is the answer also in what it says is written on the picture?
+const written = ({ answer, seen }) => answer !== "" && (seen.includes(answer) || (numbers(answer).length > 0 && numbers(answer).every((n) => numbers(seen).includes(n))));
 
 class Agent {
 	// model: {url, key, model}; onStep(record) after every step
@@ -42,21 +47,24 @@ class Agent {
 		this.session = null;
 	}
 
-	// the first picture from `due` on in which nothing has moved for STEADY_MS
+	// the first picture from `due` on in which nothing has moved for STEADY_MS; if nothing has changed since the action, not before LATE_MS
 	async steady(due, lap) {
 		const { stop, device } = this, start = Math.max(due, Date.now());
 		await stop.sleep(due - STEADY_MS - Date.now());
-		let frame = null, seen = null, rest = null; // rest: the picture that everything since then was the same as, and since when
+		let frame = null, seen = null, since = 0; // since: when this picture, or one like it, began to be shown
 		for (let waited = false; ;) {
 			const f = device.latestFrame();
 			if (f && (!frame || f.jpeg !== frame.jpeg)) {
-				seen = await stop.race(gray(f.jpeg));
-				if (!rest || !same(rest.seen, seen, STEADY_SHARE)) rest = { seen, since: f.since || f.at };
+				const now = await stop.race(gray(f.jpeg));
+				if (!seen || !same(seen, now, STEADY_SHARE)) since = f.since || f.at;
+				seen = now;
 			}
 			frame = f || frame;
 			const now = Date.now();
 			if (!waited && now >= due) { waited = true; lap("wait_ms"); }
-			if (waited && f && f.at >= due && (now - rest.since >= STEADY_MS || now > start + MOVING_MS)) return { frame, seen };
+			// f.at, not the time now: decoding takes a while, and the screen may have moved on meanwhile
+			const steady = f && f.at - since >= STEADY_MS && (!this.did || now >= this.acted + LATE_MS || !same(await stop.race(this.before), seen));
+			if (waited && f && f.at >= due && (steady || now > start + MOVING_MS)) return { frame, seen };
 			if (now > start + FRAME_TIMEOUT_MS) throw new Halt("error", "no picture from the device");
 			await stop.sleep(waited ? POLL_MS / 2 : Math.min(POLL_MS, due - now));
 		}
@@ -138,12 +146,14 @@ class Agent {
 			}
 			this.bad = 0;
 			rec.action = action;
-			// "done" has to be said twice with the same numbers: the second time in a new session, which has not talked itself into it
+			// An answer that is written on the picture in front of it ends the task. Any other "done" has to be said twice with the same
+			// numbers: the second time in a new session, which has not talked itself into it
 			if (action.name === "done") {
-				if (this.claimed !== null && numbers(this.claimed) === numbers(action.summary)) throw new Halt("done", action.summary);
-				if (++this.checks > MAX_CHECKS) throw new Halt("gave_up", `核对了几次，结果都对不上：${this.claimed} / ${action.summary}`);
+				const result = action.answer || action.seen;
+				if (written(action) || (this.claimed !== null && numbers(this.claimed).join() === numbers(result).join())) throw new Halt("done", result);
+				if (++this.checks > MAX_CHECKS) throw new Halt("gave_up", `核对了几次，结果都对不上：${this.claimed} / ${result}`);
 				this.dropSession();
-				Object.assign(this, { claimed: action.summary, note: check(action.summary) });
+				Object.assign(this, { claimed: result, note: check(result) });
 				return;
 			}
 			Object.assign(this, { claimed: null, checks: 0 });
@@ -157,7 +167,7 @@ class Agent {
 			lap("act_ms");
 			this.acted = Date.now();
 			this.did = action;
-			this.history.push(`${n}. ${JSON.stringify(action)}`);
+			this.history.push(note(n, action));
 		} finally {
 			rec.total_ms = Math.round(performance.now() - t);
 			this.onStep(rec);

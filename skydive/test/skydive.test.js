@@ -87,7 +87,7 @@ test("demo task: settings manager -> appearance -> all settings, over HTTP", asy
 	const see = (answer) => (image) => { titles.push(title()); keep(`demo/step-${titles.length}.jpg`, image); return answer; };
 	// about as slow as the real model was measured
 	model.reset([see(tap(MENU, "应用程序菜单")), see(tap(SETTINGS, "设置")), see(tap(MANAGER, "设置管理器")), see(tap(APPEARANCE, "外观")),
-		see(tap(ALL, "全部设置")), ...Array(2).fill(see({ name: "done", args: { summary: "打开过外观，已回到全部设置" } }))], { delayMs: 1100 });
+		see(tap(ALL, "全部设置")), ...Array(2).fill(see({ name: "done", args: { seen: "打开过外观，已回到全部设置", answer: "无" } }))], { delayMs: 1100 });
 	const s = await service("demo");
 	try {
 		const { code, id } = await s.call("POST", "/tasks", { goal: "打开设置管理器，进入「外观」，再回到全部设置" });
@@ -113,7 +113,7 @@ test("demo task: settings manager -> appearance -> all settings, over HTTP", asy
 test("the model is told when an action changed nothing, and only then", async () => {
 	const blank = tap([360, 1000], "空白处");
 	// the first tap may take the focus away from the window of the test before, which is a change
-	model.reset([blank, blank, blank, tap(MENU, "应用程序菜单"), { name: "key", args: { name: "escape" } }, ...Array(2).fill({ name: "done", args: { summary: "" } })]);
+	model.reset([blank, blank, blank, tap(MENU, "应用程序菜单"), { name: "key", args: { name: "escape" } }, ...Array(2).fill({ name: "done", args: { seen: "", answer: "无" } })]);
 	const s = await service("unchanged");
 	try {
 		const t = await s.finish((await s.call("POST", "/tasks", { goal: "点空白处，再打开菜单" })).id);
@@ -121,7 +121,7 @@ test("the model is told when an action changed nothing, and only then", async ()
 		assert.equal(t.status, "done");
 		const [first, , once, twice, menu, closed] = model.texts;
 		assert.doesNotMatch(first, /上一步/);
-		assert.match(once, /上一步点了 \(500,845\)，画面没有变化。/);
+		assert.match(once, /上一步点了「空白处」 \(500,845\)，画面没有变化。/);
 		assert.match(twice, /画面没有变化。已经连续 [23] 次操作后画面没有变化。/);
 		for (const x of [menu, closed]) assert.doesNotMatch(x, /没有变化/);
 		assert.equal(t.steps[3].unchanged, t.steps[2].unchanged + 1);
