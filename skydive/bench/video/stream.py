@@ -9,8 +9,9 @@
 4. usage   how fast do the tokens grow while the video runs?
 
 Environment: DASHSCOPE_API_KEY; WORKSPACE_ID (or SIGNAL_URL, the whole address); MODEL; MAX_CNY (2); MAX_SECONDS (240, of being
-connected). DIR/events.jsonl holds everything sent and received, with times; DIR/result.json every question and the summary. The key,
-the workspace id and the addresses of the connection are written nowhere.
+connected). DIR/events.jsonl holds everything sent and received and what became of every channel, with times; DIR/result.json every
+question and the summary. The key, the workspace id and the addresses of the connection are written nowhere. A question without a
+counted answer is charged with the most it can have cost.
 """
 import argparse, asyncio, fractions, json, os, random, re, statistics, sys, time
 from pathlib import Path
@@ -30,6 +31,8 @@ STEP_NOW = 2.0  # s per step on the real phone, with single pictures
 PRICE = {"in": 1.5, "audio_in": 6, "out": 4.5, "audio_out": 12}  # CNY per million tokens, list price Beijing
 MAX_TOKENS = 200
 STEPS, AGES, WAITS = 8, 8, (0, 5, 10)
+PATIENCE = 8  # s to wait for an answer
+OPEN_WAIT, UPDATE_WAIT, CHANNELS_WAIT = 3, 5, 15  # s: for the first channel to open; for session.updated on one; for all of them
 FONT = ImageFont.load_default(size=150)
 RULES = ("你在操作一台设备，视频里是它的屏幕，一直在播。没有人会说话。每次请你回应，就看屏幕现在的样子，调用一次 tap："
          "写出现在屏幕上的数字，点屏幕上的蓝色按钮。不要说话。")
@@ -94,11 +97,12 @@ class Screen:
 
 
 class ScreenTrack(VideoStreamTrack):
-    def __init__(self, screen):
+    def __init__(self, screen, ready):
         super().__init__()
-        self.screen, self.start, self.n = screen, None, 0
+        self.screen, self.ready, self.start, self.n = screen, ready, None, 0
 
     async def recv(self):
+        await self.ready.wait()
         self.start = self.start or now()
         await asyncio.sleep(max(0, self.start + self.n / FPS - now()))
         frame = av.VideoFrame.from_image(self.screen.picture())
@@ -107,11 +111,22 @@ class ScreenTrack(VideoStreamTrack):
         return frame
 
 
+class Silence(AudioStreamTrack):
+    def __init__(self, ready):
+        super().__init__()
+        self.ready = ready
+
+    async def recv(self):
+        await self.ready.wait()
+        return await super().recv()
+
+
 class Budget:
     """Usage as reported. Before every question the most it can cost has to fit under the limit."""
 
     def __init__(self, limit):
         self.limit, self.spent, self.last, self.rate, self.at = limit, 0.0, 3000, 1500.0, now()
+        self.unanswered, self.assumed = 0, 0.0
 
     @staticmethod
     def cost(u):
@@ -119,14 +134,19 @@ class Budget:
         ai, ao = i.get("audio_tokens") or 0, o.get("audio_tokens") or 0
         return ((u["input_tokens"] - ai) * PRICE["in"] + ai * PRICE["audio_in"] + max(0, u["output_tokens"] - ao) * PRICE["out"] + ao * PRICE["audio_out"]) / 1e6
 
-    def next(self):
-        """the most the next answer can cost: all of the conversation, and what the video may have added since"""
-        tokens = self.last + self.rate * (now() - self.at) + 2000
+    def next(self, wait=0):
+        """the most an answer can cost that comes in `wait` s: all of the conversation, and what the video may have added since"""
+        tokens = self.last + self.rate * (now() + wait - self.at) + 2000
         return (tokens * PRICE["audio_in"] + MAX_TOKENS * PRICE["audio_out"]) / 1e6
 
-    def check(self):
-        if self.spent + self.next() > self.limit:
+    def check(self, wait):
+        if self.spent + self.next(wait) > self.limit:
             raise Stop("cost limit")
+
+    def missed(self):
+        """no counted answer: it may have been made and billed all the same"""
+        cost = self.next()
+        self.spent, self.assumed, self.unanswered = self.spent + cost, self.assumed + cost, self.unanswered + 1
 
     def add(self, u):
         if not u or not isinstance(u.get("input_tokens"), int) or not isinstance(u.get("output_tokens"), int):
@@ -134,41 +154,84 @@ class Budget:
         t = now()
         if t - self.at > 1:
             self.rate = max(self.rate, 1.5 * (u["input_tokens"] - self.last) / (t - self.at))
-        self.last, self.at = u["input_tokens"] + u["output_tokens"], t
+        self.last, self.at = max(self.last, u["input_tokens"] + u["output_tokens"]), t
         self.spent += self.cost(u)
-        if self.spent >= self.limit:
-            raise Stop("cost limit")
+
+
+def response_id(ev):
+    return ev.get("response_id") or (ev.get("response") or {}).get("id")
+
+
+def reason(ev):
+    e = ev.get("error") or {}
+    return f"{e.get('code')}: {e.get('message')}" if e.get("code") else e.get("message") or json.dumps(e, ensure_ascii=False)
+
+
+def arguments(text):
+    try:
+        a = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(a, dict):
+        return {}
+    if isinstance(a.get("number"), str) and re.fullmatch(r"\d{1,9}", a["number"]):
+        a["number"] = int(a["number"])
+    return a
 
 
 class Link:
+    first = "oai-events"  # the channel to try first; for the next connection the one that worked
+
     def __init__(self, screen, budget, log, deadline):
         self.screen, self.budget, self.log, self.deadline = screen, budget, log, deadline
-        self.events, self.failed, self.channels, self.via = [], None, {}, None
+        self.events, self.failed, self.channels, self.via, self.pc, self.ready = [], None, [], None, None, asyncio.Event()
 
-    def attach(self, ch):
-        self.channels[ch.label] = ch
+    def attach(self, ch, by="server"):
+        self.channels.append(ch)
+        note = lambda state: self.log("state", {"type": state, "by": by, "id": ch.id}, channel=ch.label)
+        note("open" if ch.readyState == "open" else "made")
+        ch.on("open", lambda: note("open"))
+        ch.on("close", lambda: note("closed"))
+        ch.by = by
 
         @ch.on("message")
         def _(m):
             try:
                 ev = json.loads(m)
             except ValueError:
-                return
-            ev["_at"] = now()
-            self.events.append(ev)
-            if not ev.get("type", "").endswith("delta"):
+                ev = None
+            if not isinstance(ev, dict):
+                return self.log("got", {"type": "not an event", "text": str(m)[:300]}, channel=ch.label)
+            ev["type"], ev["_at"] = str(ev.get("type")), now()
+            if not ev["type"].endswith("delta"):
                 self.log("got", ev, channel=ch.label)
             try:
-                if ev.get("type") == "response.done":
-                    self.budget.add((ev.get("response") or {}).get("usage"))
+                if ev["type"] == "session.created":
+                    self.ready.set()
+                if ev["type"] == "response.done":
+                    self.count(ev)
             except Stop as e:
                 self.failed = str(e)
+            except Exception as e:  # raised in here it would end the connection, and nobody would know why
+                self.failed = f"{type(e).__name__} in {ev['type']}: {e}"
+            self.events.append(ev)
+
+    def count(self, ev):
+        u = (ev.get("response") or {}).get("usage")
+        if not u and response_id(ev) in self.given_up:
+            return  # charged already
+        self.budget.add(u)
+        ev["_counted"] = True
+        if self.budget.spent >= self.budget.limit:
+            raise Stop("cost limit")
 
     async def open(self, url, key):
+        self.given_up = set()
         self.pc = pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
-        pc.addTrack(AudioStreamTrack())  # silence; the server wants a sound track
-        pc.addTrack(ScreenTrack(self.screen))
-        self.attach(pc.createDataChannel("oai-events"))
+        # nothing is sent before session.created: the documents ask for that
+        pc.addTrack(Silence(self.ready))  # the server wants a sound track
+        pc.addTrack(ScreenTrack(self.screen, self.ready))
+        self.attach(pc.createDataChannel("oai-events"), "us")
         pc.on("datachannel", self.attach)
         pc.on("connectionstatechange", lambda: self.log("state", {"type": pc.connectionState}))
         await pc.setLocalDescription(await pc.createOffer())  # aiortc collects all candidates here
@@ -181,19 +244,51 @@ class Link:
         self.log("codecs", {"type": ", ".join(sorted(set(re.findall(r"a=rtpmap:\d+ ((?:VP8|VP9|H264|opus)[^\r\n]*)", body))))})
         if not await self.until(lambda e: e["type"] == "session.created", 15, start=0):
             raise Stop(f"connected ({pc.connectionState}), but no session.created")
-        config = {"type": "session.update", "session": {"modalities": ["text"], "instructions": RULES, "tools": [TOOL], "max_tokens": MAX_TOKENS,
-                  "input_audio_format": "pcm", "output_audio_format": "pcm", "turn_detection": {"type": "server_vad", "threshold": 0.5, "silence_duration_ms": 800}}}
-        # the documents name two channels: ours, and one of the server ("txt"). Ours first, then the other
-        for label in ["oai-events"] + [x for x in self.channels if x != "oai-events"]:
-            self.via = label
-            self.send(config)
-            if await self.until(lambda e: e["type"] == "session.updated", 5):
-                return self
-        raise Stop("no session.updated")
+        await self.settings({"type": "session.update", "session": {"modalities": ["text"], "instructions": RULES, "tools": [TOOL], "max_tokens": MAX_TOKENS,
+                             "input_audio_format": "pcm", "output_audio_format": "pcm", "turn_detection": {"type": "server_vad", "threshold": 0.5, "silence_duration_ms": 800}}})
+
+    async def settings(self, config):
+        """The documents name two channels: ours, and "txt" of the server, on which their examples answer. `first` when it opens
+        in time, then every other one that is open, also one the server makes later. The one session.updated comes for is used."""
+        t0, tried, why = now(), [], []
+        while now() < t0 + CHANNELS_WAIT:
+            left = [c for c in self.channels if c.readyState == "open" and c not in tried]
+            left.sort(key=lambda c: c.label != Link.first)
+            if not left or (left[0].label != Link.first and now() < t0 + OPEN_WAIT and not any(c.label == Link.first for c in tried)):
+                await self.until(lambda e: False, 0.02)
+                continue
+            ch, start = left[0], len(self.events)
+            tried.append(ch)
+            if not self.put(ch, config):
+                why.append(f"{ch.label}: cannot send")
+                continue
+            ev = await self.until(lambda e: e["type"] in ("session.updated", "error"), UPDATE_WAIT, start)
+            if ev and ev["type"] == "session.updated":
+                self.via, Link.first = ch, ch.label
+                self.log("state", {"type": "used", "by": ch.by, "id": ch.id}, channel=ch.label)
+                return
+            why.append(f"{ch.label}: {reason(ev) if ev else 'nothing came back'}")
+            self.log("state", {"type": "given up", "why": why[-1]}, channel=ch.label)
+        why += [f"{c.label}: {c.readyState}" for c in self.channels if c not in tried]
+        raise Stop("no session.updated; " + "; ".join(why))
+
+    def put(self, ch, ev):
+        try:
+            ch.send(json.dumps(ev, ensure_ascii=False))
+        except Exception as e:
+            self.log("not sent", {"type": ev["type"], "error": f"{type(e).__name__}: {e}", "state": ch.readyState}, channel=ch.label)
+            return False
+        self.log("sent", ev, channel=ch.label)
+        return True
 
     def send(self, ev):
-        self.log("sent", ev, channel=self.via)
-        self.channels[self.via].send(json.dumps(ev, ensure_ascii=False))
+        for ch in [self.via] + [c for c in self.channels if c is not self.via and c.readyState == "open"]:
+            if self.put(ch, ev):
+                if ch is not self.via:
+                    self.via = ch
+                    self.log("state", {"type": "used", "by": ch.by, "id": ch.id}, channel=ch.label)
+                return
+        raise Stop(f"no channel left to send {ev['type']} ({self.pc.connectionState})")
 
     async def until(self, fits, seconds, start=None):
         start, end = len(self.events) if start is None else start, now() + seconds
@@ -205,30 +300,42 @@ class Link:
                 raise Stop(self.failed)
             if now() > self.deadline:
                 raise Stop("time limit")
+            if self.pc.connectionState in ("failed", "closed"):
+                raise Stop(f"connection {self.pc.connectionState}")
             if now() > end:
                 return None
             await asyncio.sleep(0.005)
 
-    async def ask(self, seconds=8):
-        """response.create -> {asked, at, number, point, call_id, words, usage, error}; None: nothing came"""
-        self.budget.check()
+    async def ask(self):
+        """response.create -> {asked, at, number, point, call_id, words, usage} or {asked, error}; None: nothing came"""
+        self.budget.check(PATIENCE)
         start, asked = len(self.events), now()
+        # an answer to an earlier question can still come: it is not the answer to this one
+        old = {response_id(e) for e in self.events} - {None}
+        fits = lambda *types: lambda e: e["type"] in types and response_id(e) not in old
         self.send({"type": "response.create"})
-        done = await self.until(lambda e: e["type"] in ("response.done", "error"), seconds, start)
+        try:
+            done = await self.until(fits("response.done", "error"), PATIENCE, start)
+            if done and done["type"] == "error" and await self.until(fits("response.created", "response.done"), 1, start):
+                done = await self.until(fits("response.done"), asked + PATIENCE - now(), start) or done  # the error was about something else
+        finally:  # also when it ends here, by the time limit or because the connection is gone
+            if not any(e.get("_counted") for e in self.events[start:] if fits("response.done")(e)):
+                self.budget.missed()
+                self.given_up |= {response_id(e) for e in self.events[start:]} - {None}
+                self.log("state", {"type": "not answered, charged with the most it can cost", "cny": round(self.budget.spent, 4)})
         if self.failed:  # no usage, or too much of it: not one more question
             raise Stop(self.failed)
         if not done:
             return None
         if done["type"] == "error":
-            return {"asked": asked, "error": (done.get("error") or {}).get("message")}
-        got = self.events[start:]
+            return {"asked": asked, "error": reason(done)}
+        got, response = [e for e in self.events[start:] if response_id(e) not in old], done.get("response") or {}
         call = next((e for e in got if e["type"] == "response.function_call_arguments.done"), None)
         words = next((e.get("text") or e.get("transcript") for e in got if re.fullmatch(r"response\.(output_)?(text|audio_transcript)\.done", e["type"])), None)
-        try:
-            a = json.loads(call["arguments"])
-        except (TypeError, ValueError):
-            a = {}
-        return {"asked": asked, "at": (call or done)["_at"], "number": a.get("number"), "point": a.get("point"), "call_id": call and call.get("call_id"), "words": words, "usage": (done.get("response") or {}).get("usage")}
+        if response.get("status") in ("failed", "cancelled") or not (call or words):
+            return {"asked": asked, "error": f"response {response.get('status')}, empty or broken off: {json.dumps(response.get('status_details'), ensure_ascii=False)}", "usage": response.get("usage")}
+        a = arguments(call and call.get("arguments"))
+        return {"asked": asked, "at": (call or done)["_at"], "number": a.get("number"), "point": a.get("point"), "call_id": call and call.get("call_id"), "words": words, "usage": response.get("usage")}
 
     def result(self, call_id):
         self.send({"type": "conversation.item.create", "item": {"type": "function_call_output", "call_id": call_id, "output": "已点，新页面已经打开。"}})
@@ -251,7 +358,7 @@ def hide(text):
 
 def hit(a, page):
     p, b = a.get("point"), page["button"]
-    return bool(isinstance(p, list) and len(p) == 2 and b[0] <= p[0] * W / 1000 <= b[2] and b[1] <= p[1] * H / 1000 <= b[3])
+    return bool(isinstance(p, list) and len(p) == 2 and all(isinstance(x, (int, float)) for x in p) and b[0] <= p[0] * W / 1000 <= b[2] and b[1] <= p[1] * H / 1000 <= b[3])
 
 
 async def nudge(link, out):
@@ -334,7 +441,7 @@ def summary(out, budget):
     # the bar, fixed before the first run
     s["useful"] = bool(s["1_answers_without_speech"] and len(t) == STEPS and sum(x["right"] for x in t) >= STEPS - 1 and len(a) == AGES and s["3_numbers_never_shown"] <= 1
                        and s["3_age_ms"] <= 500 and s["3_step_ms"] <= (STEP_NOW - 0.3) * 1000)
-    s["cost_cny"] = round(budget.spent, 4)
+    s["cost_cny"], s["unanswered"], s["cost_unanswered_cny"] = round(budget.spent, 4), budget.unanswered, round(budget.assumed, 4)
     return s
 
 
@@ -346,10 +453,12 @@ async def run(out_dir, url, key, limit=2.0, seconds=240, barcode=False):
     file, t0 = open(out_dir / "events.jsonl", "w"), now()
 
     def log(what, ev, **more):
+        if file.closed:
+            return
         file.write(hide(json.dumps({"at": round(now() - t0, 3), what: ev, **more}, ensure_ascii=False)) + "\n")
         file.flush()
 
-    budget, out, ended = Budget(limit), [], "complete"
+    budget, out, ended, Link.first = Budget(limit), [], "complete", "oai-events"
     # a connection of its own for 1 and 2, for 3 and for 4: the history of one would slow down and raise the price of the next
     for parts in ((nudge, tools), (age,), (usage,)):
         link = Link(Screen(barcode), budget, log, t0 + seconds)
@@ -364,8 +473,11 @@ async def run(out_dir, url, key, limit=2.0, seconds=240, barcode=False):
         except Exception as e:  # what is there so far is kept
             ended = hide(f"{type(e).__name__}: {e}")
         finally:
-            if hasattr(link, "pc"):
-                await link.close()
+            try:  # whatever happens here, the results are written
+                if link.pc:
+                    await asyncio.wait_for(link.close(), 10)
+            except Exception as e:
+                log("state", {"type": f"closing: {type(e).__name__}: {e}"})
         if ended != "complete":
             break
     result = {"ended": ended, "seconds": round(now() - t0), "summary": summary(out, budget), "questions": out}

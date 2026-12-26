@@ -23,4 +23,5 @@ jobs:
         run: |
           docker run --rm -v "$PWD/skydive/bench/video:/src:ro" -e PYTHONDONTWRITEBYTECODE=1 -w /src \
             docker.io/library/python:3.12-slim-trixie@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 \
-            sh -c 'pip install -q --root-user-action=ignore --require-hashes --only-binary=:all: -r requirements.txt && python -m unittest -v test_stream'
+            sh -c 'pip install -q --root-user-action=ignore --require-hashes --only-binary=:all: -r requirements.txt && \
+                   grep -oE "def test_[a-z_]+" test_stream.py | sed "s/def /test_stream.Test./" | xargs -P 3 -n 1 python -m unittest -v'
