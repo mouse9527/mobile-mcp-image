@@ -1,0 +1,145 @@
+# lusor-trial/: builds the image and tests it with a fake model: once on a phone made of a file, once on an Android emulator.
+# No model service, no secrets, no real phone. With the label "lusor-trial-image" the tested image is also pushed, for one trial run.
+name: lusor-trial
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "lusor-trial/**"
+      - ".github/workflows/lusor-trial.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lusor-trial-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: lusor-trial
+          target: test
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: lusor-trial:test
+          cache-from: type=gha,scope=lusor-trial
+          cache-to: type=gha,mode=max,scope=lusor-trial
+      # as in the cluster: no network, no rights, nothing writable but /tmp
+      - name: the whole program on a phone made of a file
+        run: |
+          docker run --rm --network none --user 1000:1000 --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2g \
+            --entrypoint /opt/bun/bun lusor-trial:test test test/trial.test.js
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: lusor-trial
+          target: test
+          platforms: linux/amd64
+          load: true
+          provenance: false
+          tags: lusor-trial:test
+          cache-from: type=gha,scope=lusor-trial
+      - name: start the emulator
+        run: |
+          sudo chmod 666 /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          (yes || true) | sdkmanager --install emulator platform-tools "system-images;android-34;default;x86_64" > sdk.log 2>&1 || { tail sdk.log; exit 1; }
+          export ANDROID_AVD_HOME="$PWD/avd"
+          mkdir -p ~/.android keys avd out && chmod 777 out && adb keygen ~/.android/adbkey && install -m 644 ~/.android/adbkey keys/adbkey
+          echo no | avdmanager create avd -n phone -d pixel_6 -k "system-images;android-34;default;x86_64"
+          sed -i '/^hw.lcd/d' avd/phone.avd/config.ini && printf 'hw.lcd.width=540\nhw.lcd.height=1200\nhw.lcd.density=210\nhw.ramSize=4096\n' >> avd/phone.avd/config.ini
+          nohup emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -change-locale zh-CN > emulator.log 2>&1 &
+          timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done' || { tail -50 emulator.log; exit 1; }
+          for i in $(seq 40); do adb shell 'uiautomator dump /data/local/tmp/ui.xml; grep -c "com.android.launcher3" /data/local/tmp/ui.xml; rm -f /data/local/tmp/ui.xml' > ui.txt 2>&1; grep -qx 1 ui.txt && break; sleep 3; done; cat ui.txt
+          # the container reaches it over the network, as a phone
+          python3 - <<'PY' &
+          import socket, threading
+          s = socket.create_server(("0.0.0.0", 15555))
+          def pump(a, b):
+              try:
+                  while (d := a.recv(65536)): b.sendall(d)
+              except OSError: pass
+              for x in (a, b):
+                  try: x.shutdown(socket.SHUT_RDWR)
+                  except OSError: pass
+          while True:
+              c, _ = s.accept(); u = socket.create_connection(("127.0.0.1", 5555))
+              for p in ((c, u), (u, c)): threading.Thread(target=pump, args=p, daemon=True).start()
+          PY
+      - name: one round of the trial, both groups, fake model
+        run: |
+          state() { for t in system secure global; do adb -s emulator-5554 shell settings list $t; done; }
+          left() { adb -s emulator-5554 shell 'ls -A /data/local/tmp; ps -A -o NAME,ARGS | grep -iE "app_process|mobilecli|uiautomator" | grep -v grep' || true; }
+          docker network create t
+          docker run -d --name model --network t -e LOG=/out/model.json -v "$PWD/out:/out" --entrypoint /opt/bun/bun lusor-trial:test /trial/test/fake-model.js
+          echo sk-fake > keys/llm; state > before.txt; echo "before:"; left
+          code=0
+          docker run --name trial --network t --add-host phone.test:host-gateway --user 1000:1000 --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges \
+            --cpus 2 --memory 2g -v "$PWD/keys:/keys:ro" -v "$PWD/out:/out" -e OUT=/out/trial -e HOME=/tmp/home -e ADB_KEY_DIR=/keys -e LLM_API_KEY_FILE=/keys/llm \
+            -e LLM_BASE_URL=http://model:8080/v1 -e MODEL=qwen-test -e PRICE_IN_CNY=2 -e PRICE_OUT_CNY=8 -e PHONE_HOST=phone.test -e PHONE_PORT=15555 \
+            -e HOME_PKGS=com.android.launcher3 -e ROUNDS=1 -e KEEP_TEXT=1 lusor-trial:test || code=$?
+          docker logs model
+          state > after.txt; echo "settings changed on the phone:"; diff before.txt after.txt | cut -c1-150 | head -40 || true
+          echo "after:"; left; sleep 25; echo "25 s later:"; left
+          sudo chmod -R a+rX out
+          jq -e '.why == null and (.results | length) == 6 and all(.results[]; .answer != null)' out/trial/results.json
+          exit $code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lusor-trial-emulator
+          path: out/
+          retention-days: 14
+
+  image:
+    if: contains(github.event.pull_request.labels.*.name, 'lusor-trial-image')
+    needs: [test, emulator]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: push
+        with:
+          context: lusor-trial
+          target: trial
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ghcr.io/mouse9527/mobile-mcp-image:lusor-trial-${{ github.event.pull_request.head.sha }}
+          cache-from: type=gha,scope=lusor-trial
+      - run: echo "${{ steps.push.outputs.digest }}" | tee -a "$GITHUB_STEP_SUMMARY"
