@@ -78,7 +78,8 @@ async function one(group, task, round, gatewayUrl) {
 	child = null;
 	await watch;
 	let n = { ops: 0, reads: 0, refused: [], apps: [], error: "stopped" };
-	try { n = JSON.parse(readFileSync(file, "utf8")); } catch { if (!stopped) n.error = `ended without a result: ${err.slice(-300)}`; }
+	try { n = JSON.parse(readFileSync(file, "utf8")); } catch { /* ended before its first operation */ }
+	if (!n.endedAt) n.error = stopped ? "stopped" : `ended without a result: ${err.slice(-300)}`;
 	if (process.env.KEEP_TEXT === "1") writeFileSync(join(OUT, `${name}.log`), err);
 	want.uptimeHours.push(await uptimeHours());
 	const v = n.answer ? judge(task, n.answer, want, n.seen) : { ok: false, expected: null };
@@ -114,7 +115,8 @@ let clean = null, why = null;
 try {
 	say(`${time()} 开始：模型 ${cfg.model}，上限 ¥${cfg.cap}（已花 ¥${cfg.spent}），单遍 ${cfg.limitS} 秒`);
 	const url = await startGateway();
-	for (let round = 1; round <= cfg.rounds; round++) for (const task of cfg.tasks) {
+	// one question after the other: the last one, on a page that changes every second, is the likeliest to hit a stop rule
+	for (const task of cfg.tasks) for (let round = 1; round <= cfg.rounds; round++) {
 		// who goes first changes every round
 		for (const g of round % 2 ? cfg.groups : [...cfg.groups].reverse()) await one(g, task, round, url);
 	}

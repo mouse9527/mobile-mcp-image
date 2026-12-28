@@ -98,6 +98,7 @@ for (const G of ["A", "B"]) {
 		const t = await trial({ ...only, RUN_LIMIT_S: "4" });
 		expect(t.r.why?.code).toBe("too_long");
 		expect(t.r.results[0].wallSeconds).toBeLessThan(8);
+		expect(t.r.results[0].error).toBe("stopped");
 	}, 60000);
 	test(`${G}: the money limit ends it before it is passed`, async () => {
 		model.usage = { prompt_tokens: 1500000, completion_tokens: 80 };

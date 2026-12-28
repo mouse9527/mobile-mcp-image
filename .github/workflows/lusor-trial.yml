@@ -93,24 +93,28 @@ jobs:
               c, _ = s.accept(); u = socket.create_connection(("127.0.0.1", 5555))
               for p in ((c, u), (u, c)): threading.Thread(target=pump, args=p, daemon=True).start()
           PY
-      - name: one round of the trial, both groups, fake model
+      - name: both groups, fake model
         run: |
           state() { for t in system secure global; do adb -s emulator-5554 shell settings list $t; done; }
           left() { adb -s emulator-5554 shell 'ls -A /data/local/tmp; ps -A -o NAME,ARGS | grep -iE "app_process|mobilecli|uiautomator" | grep -v grep' || true; }
           docker network create t
           docker run -d --name model --network t -e LOG=/out/model.json -v "$PWD/out:/out" --entrypoint /opt/bun/bun lusor-trial:test /trial/test/fake-model.js
           echo sk-fake > keys/llm; state > before.txt; echo "before:"; left
-          code=0
-          docker run --name trial --network t --add-host phone.test:host-gateway --user 1000:1000 --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges \
-            --cpus 2 --memory 2g -v "$PWD/keys:/keys:ro" -v "$PWD/out:/out" -e OUT=/out/trial -e HOME=/tmp/home -e ADB_KEY_DIR=/keys -e LLM_API_KEY_FILE=/keys/llm \
+          trial() { d=$1; shift; docker run --rm --network t --add-host phone.test:host-gateway --user 1000:1000 --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges \
+            --cpus 2 --memory 2g -v "$PWD/keys:/keys:ro" -v "$PWD/out:/out" -e OUT=/out/$d -e HOME=/tmp/home -e ADB_KEY_DIR=/keys -e LLM_API_KEY_FILE=/keys/llm \
             -e LLM_BASE_URL=http://model:8080/v1 -e MODEL=qwen-test -e PRICE_IN_CNY=2 -e PRICE_OUT_CNY=8 -e PHONE_HOST=phone.test -e PHONE_PORT=15555 \
-            -e HOME_PKGS=com.android.launcher3 -e ROUNDS=1 -e KEEP_TEXT=1 lusor-trial:test || code=$?
-          docker logs model
+            -e HOME_PKGS=com.android.launcher3 -e KEEP_TEXT=1 "$@" lusor-trial:test > out/$d.txt 2>&1 || true; grep -E '^\{"group"|^\| [甲乙]|手机已放开' out/$d.txt; }
+          # both in turn: also Lusor right after the phone service, whose helper holds the screen for a while
+          trial both -e TASKS=storage -e ROUNDS=2
+          trial tools -e GROUPS_=B -e ROUNDS=1
+          # the page with the running uptime clock: uiautomator waits for a screen that stands still, so Lusor cannot read it
+          trial clock -e GROUPS_=A -e TASKS=patch -e ROUNDS=1 -e RUN_LIMIT_S=60
           state > after.txt; echo "settings changed on the phone:"; diff before.txt after.txt | cut -c1-150 | head -40 || true
-          echo "after:"; left; sleep 25; echo "25 s later:"; left
+          echo "after:"; left; sleep 22; echo "22 s later:"; left
           sudo chmod -R a+rX out
-          jq -e '.why == null and (.results | length) == 6 and all(.results[]; .answer != null and .ok != false and .error == null)' out/trial/results.json
-          exit $code
+          good='.why == null and all(.results[]; .answer != null and .ok != false and .error == null)'
+          jq -e "$good and (.results | length) == 4" out/both/results.json && jq -e "$good and (.results | length) == 3" out/tools/results.json
+          jq -e '.why.code == "too_long" and .clean.left == []' out/clock/results.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
