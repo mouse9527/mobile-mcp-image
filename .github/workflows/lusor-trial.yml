@@ -39,8 +39,13 @@ jobs:
       # as in the cluster: no network, no rights, nothing writable but /tmp
       - name: the whole program on a phone made of a file
         run: |
-          docker run --rm --network none --user 1000:1000 --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2g \
-            --entrypoint /opt/bun/bun lusor-trial:test test test/trial.test.js
+          part() { docker run --rm --network none --user 1000:1000 --read-only --tmpfs /tmp:mode=1777 --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 2g \
+            --entrypoint /opt/bun/bun lusor-trial:test test test/trial.test.js -t "$1" > "$2.txt" 2>&1; }
+          part '^A: ' a & a=$!
+          part '^B: ' b & b=$!
+          part '^(?![AB]: )' rest & c=$!
+          bad=0; for p in $a $b $c; do wait $p || bad=1; done
+          cat a.txt b.txt rest.txt; exit $bad
 
   emulator:
     runs-on: ubuntu-latest
@@ -104,7 +109,7 @@ jobs:
           state > after.txt; echo "settings changed on the phone:"; diff before.txt after.txt | cut -c1-150 | head -40 || true
           echo "after:"; left; sleep 25; echo "25 s later:"; left
           sudo chmod -R a+rX out
-          jq -e '.why == null and (.results | length) == 6 and all(.results[]; .answer != null)' out/trial/results.json
+          jq -e '.why == null and (.results | length) == 6 and all(.results[]; .answer != null and .ok != false and .error == null)' out/trial/results.json
           exit $code
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { OUT } from "./config.js";
 
 export function startProxy(cfg, onLimit) {
-	const state = { total: cfg.spent, run: null, reserved: 0 };
+	const state = { total: cfg.spent, run: null, reserved: 0, dearest: 0 };
 	const begin = (name) => (state.run = { name, calls: 0, failed: 0, tokensIn: 0, tokensOut: 0, cny: 0, modelMs: 0 });
 	const price = (i, o) => (i * cfg.priceIn + o * cfg.priceOut) / 1e6;
 
@@ -23,8 +23,8 @@ export function startProxy(cfg, onLimit) {
 		if (body.stream) body.stream_options = { include_usage: true };
 		if (JSON.stringify(body.messages).includes('"image_url"')) return fail(400, "no pictures in this trial");
 		const sent = Buffer.from(JSON.stringify(body), "utf8");
-		// more than it can cost: at most one token for two bytes, and the longest answer
-		const most = price(sent.length / 2, body.max_tokens);
+		// more than it can cost: at most one token for two bytes, and the longest answer; never less than the dearest one so far
+		const most = Math.max(price(sent.length / 2, body.max_tokens), state.dearest);
 		if (state.total + state.reserved + most > cfg.cap) {
 			onLimit(`模型费已到 ¥${state.total.toFixed(3)}，再问一次可能超过 ¥${cfg.cap}`);
 			return fail(402, "spending limit");
@@ -61,6 +61,7 @@ export function startProxy(cfg, onLimit) {
 		// an error without any usage costs nothing; anything else without usage is charged as the most it can cost
 		const cny = usage ? price(usage.prompt_tokens || 0, usage.completion_tokens || 0) : ok || got === 0 ? most : 0;
 		state.total += cny;
+		state.dearest = Math.max(state.dearest, cny);
 		run.cny += cny;
 		run.failed += ok ? 0 : 1;
 		run.tokensIn += usage?.prompt_tokens || 0;

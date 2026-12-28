@@ -1,10 +1,12 @@
 // A model service that follows a fixed plan: finds words on the last screen it was sent and answers from them. Speaks both ways of answering.
 import { writeFileSync } from "node:fs";
 
+// Lusor sends every call back that does not say what comes next
+export const PROGRESS = { cursor: { aim: null, processed: null, last: null, next: "look at the next page" }, list: [] };
 const PLANS = {
-	patch: { ask: "安全更新", way: [/^关于(手机|模拟设备|设备)/, /^Android ?版本$/, /^全部参数与信息$/], answer: /(?:安全更新|安全补丁)[^\n]*\n(?:[^\n]*\n){0,6}?[^\n]*?(20\d\d\s*[-年]\s*\d+\s*[-月]\s*\d+\s*日?)/ },
+	patch: { ask: "安全更新", way: [/^(我的设备|关于(手机|模拟设备|设备))/, /^Android ?版本$/, /^全部参数与信息$/], answer: /(?:安全更新|安全补丁)[^\n]*\n(?:[^\n]*\n){0,6}?[^\n]*?(20\d\d\s*[-年]\s*\d+\s*[-月]\s*\d+\s*日?)/ },
 	storage: { ask: "存储空间", way: [/^(存储|存储空间)$/], answer: /已(?:使)?用[^\d]{0,40}(\d+(?:\.\d+)?\s*GB)|(\d+(?:\.\d+)?\s*GB)[^\d]{0,30}已(?:使)?用/ },
-	uptime: { ask: "开机运行", way: [/^关于(手机|模拟设备|设备)/, /^全部参数与信息$/, /^状态信息$/], answer: /(?:已开机时间|开机时间|运行时间)[^\d]{0,80}(\d+:\d\d(?::\d\d)?|\d+\s*小时)/ },
+	uptime: { ask: "开机运行", way: [/^(我的设备|关于(手机|模拟设备|设备))/, /^全部参数与信息$/, /^状态信息$/], answer: /(?:已开机时间|开机时间|运行时间|开机累计时长)[^\d]{0,80}(\d+:\d\d(?::\d\d)?|\d+\s*小时)/ },
 };
 export const model = { requests: [], override: null, usage: { prompt_tokens: 3000, completion_tokens: 80 }, port: 0 };
 
@@ -22,7 +24,7 @@ function decide(body) {
 	const plan = Object.values(PLANS).find((p) => users.includes(p.ask));
 	const results = body.messages.filter((m) => m.role === "tool").map(textOf);
 	const calls = body.messages.flatMap((m) => m.tool_calls || []);
-	const progress = lusor ? { progress: { summary: "looking" } } : {};
+	const progress = lusor ? { progress: PROGRESS } : {};
 	const call = (name, args) => ({ name, args: { ...args, ...(lusor ? progress : {}) } });
 	const open = lusor ? call("phone_open", { app: "com.android.settings" })
 		: call("mobile_batch_commands", { device: "x", steps: [{ name: "mobile_launch_app", arguments: { packageName: "com.android.settings" } }], listElementsAtEnd: true });
@@ -38,7 +40,7 @@ function decide(body) {
 	const tapped = calls.map((c) => c.function.arguments).join("\n");
 	const next = words.find((w) => plan.way.some((r) => r.test(w)) && !tapped.includes(w) && !model.taps?.has(users + w));
 	if (next) {
-		if (lusor) return call("phone_tap", { text: next });
+		if (lusor) return call("phone_tap", { selector: { text: next } });
 		const line = last.split("\n").findLast((l) => l.startsWith("@e") && l.includes(JSON.stringify(next)));
 		(model.taps ??= new Set()).add(users + next);
 		return call("mobile_batch_commands", { device: "x", steps: [{ name: "mobile_click_on_screen_at_coordinates", arguments: { ref: line.split(" ")[0] } }], listElementsAtEnd: true });

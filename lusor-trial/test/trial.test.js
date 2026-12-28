@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { hoursIn, judge, checkTap, checkScreen, Stop } from "../lib/rules.js";
-import { model, serve } from "./fake-model.js";
+import { model, PROGRESS, serve } from "./fake-model.js";
 import { serve as phoneService } from "./fake-phone-service.js";
 
 const llm = serve();
@@ -62,9 +62,9 @@ test("both groups answer the three questions; Chinese arrives unchanged; the key
 
 const lusor = (body) => body.tools.some((t) => t.function.name === "done");
 const nth = (body) => body.messages.filter((m) => m.role === "tool").length;
-const click = (body, text) => (lusor(body) ? { name: "phone_tap", args: { text, progress: { summary: "x" } } }
-	: { name: "mobile_click_on_screen_at_coordinates", args: { ref: body.messages.at(-1).content.split("\n").find((l) => l.includes(`"${text}"`)).split(" ")[0] } });
-const opening = (body) => (lusor(body) ? { name: "phone_open", args: { app: "com.android.settings", progress: { summary: "x" } } }
+const click = (body, text) => (lusor(body) ? { name: "phone_tap", args: { selector: { text }, progress: PROGRESS } }
+	: { name: "mobile_batch_commands", args: { steps: [{ name: "mobile_click_on_screen_at_coordinates", arguments: { ref: body.messages.at(-1).content.split("\n").find((l) => l.includes(`"${text}"`)).split(" ")[0] } }], listElementsAtEnd: true } });
+const opening = (body) => (lusor(body) ? { name: "phone_open", args: { app: "com.android.settings", progress: PROGRESS } }
 	: { name: "mobile_batch_commands", args: { steps: [{ name: "mobile_launch_app", arguments: { packageName: "com.android.settings" } }], listElementsAtEnd: true } });
 const path = (...texts) => (body) => (nth(body) === 0 ? opening(body) : click(body, texts[Math.min(nth(body), texts.length) - 1]));
 
@@ -154,6 +154,7 @@ test("rules and answers", () => {
 	expect(["253 小时", "10天13小时", "253:12:08", "253", "约 253 h"].map(hoursIn)).toEqual([253, 253, 253, 253, 253]);
 	const truth = { patch: "2026-05-01", uptimeHours: [253, 254] };
 	expect(["2026年5月1日", "2026-05-01", "2026-06-01", "2026-05-01 或 2026-06-01", ""].map((a) => judge("patch", a, truth).ok)).toEqual([true, true, false, false, false]);
+	expect(judge("uptime", "02:55", { uptimeHours: [0, 0] }).ok).toBe(true);
 	expect(["253小时", "254 小时", "255小时"].map((a) => judge("uptime", a, truth).ok)).toEqual([true, true, false]);
 	expect(judge("storage", "255.2GB", truth, "已用 255.2 GB").ok).toBeNull();
 	expect(judge("storage", "300GB", truth, "已用 255.2 GB").ok).toBe(false);

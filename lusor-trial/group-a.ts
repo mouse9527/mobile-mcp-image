@@ -85,7 +85,9 @@ try {
 	if (p?.status !== "completed") throw new Error(`no answer: ${p?.message ?? (out as any).reason ?? "unknown"}`);
 	// the table it returns carries the answer; its summary is a sentence about it
 	const rows = (p.extractions ?? []).flatMap((r: any) => Object.entries(r.data ?? r).filter(([k]) => /^(value|answer|result)$/i.test(k)).map(([, v]) => String(v)));
-	note.answer = rows.length ? rows.join("；") : typeof p.answer === "string" ? p.answer : String(p.extraction_summary ?? JSON.stringify(p.answer ?? null));
+	// a model that ends with a sentence instead of done(): the sentence
+	note.answer = rows.length ? rows.join("；") : [p.answer, p.extraction_summary, p.message].find((x) => typeof x === "string" && x) ?? null;
+	if (!note.answer) throw new Error("ended without an answer");
 	if (process.env.KEEP_TEXT === "1") writeFileSync(`${dir}/payload.json`, JSON.stringify(out, null, 1));
 	finish(null);
 } catch (e) { finish(e); }

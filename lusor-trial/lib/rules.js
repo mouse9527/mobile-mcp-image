@@ -83,7 +83,8 @@ export function judge(task, answer, truth, seen = "") {
 		return { ok: d.length > 0 && d.every((x) => x === truth.patch), expected: truth.patch };
 	}
 	if (task === "uptime") {
-		const h = hoursIn(a);
+		// below one hour Android writes minutes:seconds
+		const h = truth.uptimeHours.includes(0) && /^\D*\d+:\d\d\D*$/.test(a) ? 0 : hoursIn(a);
 		return { ok: h !== null && truth.uptimeHours.includes(h), expected: truth.uptimeHours.join(" 或 ") + " 小时" };
 	}
 	const g = gbIn(a);
